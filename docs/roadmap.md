@@ -1,6 +1,6 @@
 # Roadmap (draft)
 
-0. **Concept** (current): vision, requirements, architecture, research, open questions.
+0. **Concept and scaffold** (current): vision, requirements, architecture, research, open questions, and an installable integration with a placeholder sidebar.
 1. **Spike:** inspect the real BSB-LAN installation and existing gas consumption and cost sources in Home Assistant; record data; decide control targets and the licence.
 2. **Observation MVP:** installation model, room-to-circuit mapping, demand aggregation, available consumption and cost trends, indicators, dashboard overview. Read-only.
 3. **Diagnostics and suggestions:** cycle detection, onboarding check, recommendations with reasons, and savings estimates when comparable data supports them.

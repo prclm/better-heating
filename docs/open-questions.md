@@ -1,6 +1,6 @@
 # Open questions
 
-- **Name and domain:** is `better_heating` the final integration domain?
+- **Name and domain:** the scaffold uses `better_heating`; is it the final integration domain?
 - **Licence:** permissive (MIT) or copyleft (AGPL)? Decide before code is written.
 - **Control target:** which BSB-LAN parameter should be written for a circuit (room setpoint, operating mode, heating-curve shift)? Needs investigation on the real installation.
 - **Demand signal:** how to combine room demand into a circuit demand (any room, weighted, share of rooms)?
@@ -15,6 +15,6 @@
 - **Human interaction:** how should users select ventilation notification targets, timing and suppression, and how should recommendations with unknown room or freshness be presented?
 - **Future cooling:** if cooling becomes a project goal later, how should it coordinate with existing room integrations without competing with heating control?
 - **Safety limits:** which defaults and which fallback behaviour are acceptable?
-- **Frontend technology:** panel framework and build setup.
+- **Frontend technology:** the scaffold uses a plain web component; decide on a framework and build setup when functional UI is added.
 - **Testing:** how to capture and replay recorded data from a real installation.
-- **Minimum Home Assistant version.**
+- **Minimum Home Assistant version:** the scaffold targets 2026.11 for the built-in Marketplace; revisit compatibility if older releases need support.
