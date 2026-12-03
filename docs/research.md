@@ -13,6 +13,13 @@ This file is a living collection. Add sources and findings as research continues
 
 Take concepts, not code, unless the licence has been checked. AGPL code has licence consequences.
 
+## Home Assistant energy and physical-space context
+
+- The first installation already tracks gas consumption and costs in the Energy dashboard. Investigate how to reuse its configured sources and available history or statistics without duplicating accounting or requiring the dashboard.
+- Gas consumption may be reported as volume or energy, and a meter may cover more than heating. Check units, reset behaviour, tariff history and allocation before analysing it.
+- The open [Open Home Foundation physical-space roadmap proposal](https://github.com/OpenHomeFoundation/roadmap/issues/83) explores structures, nested areas and connections. It is a proposal, not an available API or a committed implementation detail. Continue using existing Home Assistant areas until supported alternatives are verified.
+- Thermal Comfort's ventilation advice and Better Thermostat's window handling are possible optional context. Ventilation may change measured heat loss; do not interpret an open window as evidence of poor insulation.
+
 ## Better Thermostat: per-room diagnostics
 
 Observed in the source (verify against the current version before relying on them):
@@ -47,3 +54,7 @@ Source: <https://www.youtube.com/watch?v=DC5MAw6Ny0M>. Presenter states he is no
 - Frontend options: custom panel vs dashboard strategy, build tooling, shared patterns.
 - Licensing implications of reusing ideas or code.
 - Other heating interfaces (OpenTherm, eBUS, Modbus, vendor clouds) to keep the adapter abstraction honest.
+- Home Assistant energy configuration, supported statistics access and cost history, including units, resets, tariffs and shared-meter attribution.
+- Baselines for weather-normalised consumption and savings, comfort adjustments, data sufficiency and uncertainty.
+- Physical-space proposal progress and compatibility with area and device registry APIs.
+- How window and ventilation signals can improve diagnostics without duplicating existing integrations.

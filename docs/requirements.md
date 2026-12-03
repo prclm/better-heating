@@ -13,7 +13,7 @@ Status: draft. IDs are stable so they can be referenced from issues.
 - **F-4** Rooms are `climate` entities and can be mapped to one or more circuits.
 - **F-5** Standard Home Assistant `climate` entities are supported; Better Thermostat is optional and adds richer signals.
 - **F-6** Per circuit, aggregated demand is derived from the mapped rooms, with the reasons visible.
-- **F-7** Rooms that are blocked (open window, degraded sensors) are handled explicitly and not counted as plain demand.
+- **F-7** Window blocks, degraded sensors and unavailable or stale data are handled explicitly; uncertain demand must not silently be treated as zero.
 
 ### Adapters
 - **F-8** Adapters expose capabilities (read/write, units, limits, minimum write interval, availability), not brand-specific logic.
@@ -43,6 +43,14 @@ Status: draft. IDs are stable so they can be referenced from issues.
 - **F-24** A dashboard strategy that generates an overview of the system.
 - **F-25** A sidebar panel for monitoring, cycles, suggestions and settings.
 - **F-26** Diagnostics download with sensitive data redacted.
+
+### Integration and evaluation
+- **F-27** Reuse existing integrations and Home Assistant entities as sources rather than replacing their functions. All specific integrations remain optional.
+- **F-28** Allow users to select available gas consumption and cost sources, including sources used by the Energy dashboard, without requiring the dashboard itself.
+- **F-29** Show consumption and cost trends with units, periods, source and data completeness; do not silently attribute whole-home gas use to heating alone.
+- **F-30** When sufficient comparable data exists, estimate energy and cost savings against a stated baseline, showing assumptions, comparison periods, relevant weather and comfort differences, and uncertainty. Otherwise show that an estimate is unavailable.
+- **F-31** Use Home Assistant areas and other available home context to help map rooms, while allowing explicit circuit assignments and corrections.
+- **F-32** Record ventilation and window-related context as optional diagnostic input, without replacing existing ventilation or window-control integrations.
 
 ## Non-functional
 

@@ -14,14 +14,17 @@ A Home Assistant integration that treats the heating installation as one system:
 6. **Local first.** Everything runs inside Home Assistant. Optional online features are off by default.
 7. **Explainable.** Every decision and every recommendation shows its reason.
 8. **Extensible.** Smart features are modules that can be added later.
+9. **Bring existing integrations together.** Reuse their capabilities and Home Assistant's home context; do not duplicate or compete with their responsibilities.
+10. **Distinguish measurements from estimates.** Consumption and costs are observations; savings are comparisons against an uncertain baseline.
 
 ## Non-goals (initially)
 
 - Replacing the generator's controller or acting as a safety device.
 - Hydraulic design or heat-load calculation.
 - Controlling individual room valves (that stays with room thermostats such as Better Thermostat).
+- Replacing Home Assistant's Energy dashboard, energy accounting or existing climate integrations.
 - Cloud services.
 
 ## First target installation
 
-A gas boiler with Siemens-based controller connected through BSB-LAN, exposing one `climate` entity per heating circuit, outdoor temperature, time sync, and a (not yet installed) domestic hot water circuit.
+A gas boiler connected through BSB-LAN, exposing one `climate` entity per heating circuit, outdoor temperature, time sync, and a domestic hot water entity without an installed water heater. Gas consumption and costs are tracked in the Home Assistant Energy dashboard.

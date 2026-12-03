@@ -7,6 +7,8 @@ Room sources            Core                         Generator adapters
 (HA climate, BT)  -->   Installation model   -->     Generic entity adapter
 Weather / sensors       Demand aggregation           BSB-LAN adapter
 Diagnostics sources     Cycle detection              (future adapters)
+Energy / cost data      Consumption analysis
+HA areas / context      Baselines / estimates
                         Learning / suggestions
                         Strategy modules
                         Safety layer
@@ -16,9 +18,9 @@ Diagnostics sources     Cycle detection              (future adapters)
 
 ## Layers
 
-1. **Sources** - read-only inputs: room `climate` entities, optional Better Thermostat attributes and sensors, outdoor temperature, weather forecast, optional diagnostics sources (e.g. Thermal Comfort).
+1. **Sources** - read-only inputs: room `climate` entities, optional Better Thermostat attributes and sensors, outdoor temperature, weather forecast, optional diagnostics sources (e.g. Thermal Comfort), energy and cost sources, and Home Assistant's available spatial context.
 2. **Installation model** - generators, circuits, rooms, mappings and their properties.
-3. **Core** - demand aggregation per circuit, cycle detection, indicator computation, learning.
+3. **Core** - demand aggregation per circuit, cycle detection, indicator computation, consumption analysis, learning.
 4. **Strategies** - pluggable modules that turn core state into proposed actions (e.g. circuit setpoint, mode).
 5. **Safety layer** - validates every proposed action: limits, rate limiting, overrides, fallback to the native controller.
 6. **Adapters** - translate abstract actions into entity writes or service calls and report capabilities.
@@ -46,6 +48,29 @@ Adapter kinds:
 - Optional with Better Thermostat: call-for-heat, heating blocked by, window/door state, degraded mode, temperature slope, learned heating power and heat loss (K/min, not watts), PID/MPC diagnostics.
 - Every optional signal is capability-checked at runtime; missing or stale data is marked, never assumed.
 
+## Existing integration boundaries
+
+Better Heating coordinates existing capabilities rather than replacing them:
+
+| Source | Responsibility |
+| :--- | :--- |
+| Home Assistant | Entities, automations, areas and available home context |
+| BSB-LAN or another adapter | Access to generator and heating circuit parameters |
+| Standard `climate` entities / Better Thermostat | Room control and, optionally, room diagnostics |
+| Energy sources used by the Energy dashboard | Gas consumption and cost data for analysis |
+| Thermal Comfort / weather integrations | Optional indoor climate, humidity, weather and ventilation context |
+
+These are capabilities, not mandatory dependencies. Energy data may come from selected entities or statistics; the supported interfaces and availability of historical cost data require investigation. Do not assume the dashboard exposes a dedicated API or writes data for us.
+
+Home Assistant areas can help discover and present rooms, but a physical area is not necessarily a heating circuit. Circuit mappings remain explicit and user-correctable. The proposed nested physical-space model is not a dependency; use the supported model available in the user's Home Assistant version.
+
+## Consumption and savings
+
+- Read selected consumption and cost sources, retaining units, timestamps and provenance. Handle meter resets, gaps and changing tariffs; never silently convert gas volume to energy or sum duplicate sources.
+- Correlate available data with heating cycles, outdoor conditions and room comfort. A gas meter may include cooking or hot water, so whole-home consumption is not automatically generator or room consumption.
+- Actual energy and costs are distinct from estimated savings. A savings estimate compares a documented baseline and evaluation period, accounting where feasible for weather, occupancy, setpoints, comfort, changes in use and prices. Show assumptions, data coverage and uncertainty; do not claim causation from a simple before/after comparison.
+- With insufficient or incomparable data, show measured trends without a savings figure. Cost savings need cost data or an explicitly configured price; energy savings do not imply cost savings under changing tariffs.
+
 ## Learning
 
 - Cycle-based, inspired by WashData: detect cycles, store them, derive suggestions from history.
@@ -63,6 +88,7 @@ Adapter kinds:
 ## Frontend
 
 - **Dashboard strategy:** generates an overview (system, circuits and rooms, history, optimisation, status/safety).
+- Include measured consumption and cost trends and, when supported by data, clearly labelled savings estimates and their baseline.
 - **Sidebar panel:** monitoring, cycles, review queue, suggestions, settings, what-if playground (later).
 
 ## Integration with Home Assistant
