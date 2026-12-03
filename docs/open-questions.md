@@ -11,6 +11,9 @@
 - **Savings:** which baseline and weather normalisation are appropriate, how much comparable history is needed, and how should uncertainty and comfort changes be presented?
 - **Home context:** how can existing areas assist mapping without confusing physical rooms with hydraulic circuits? How should the design adapt if the physical-space proposal is implemented?
 - **Ventilation:** which optional window or ventilation signals are useful for diagnosis without conflicting with Better Thermostat or Thermal Comfort?
+- **Ventilation evidence:** how reliably can contact events and room temperature trends identify ventilation, given outside temperature, sensor placement, ventilation duration and heating changes?
+- **Human interaction:** how should users select ventilation notification targets, timing and suppression, and how should recommendations with unknown room or freshness be presented?
+- **Future cooling:** if cooling becomes a project goal later, how should it coordinate with existing room integrations without competing with heating control?
 - **Safety limits:** which defaults and which fallback behaviour are acceptable?
 - **Frontend technology:** panel framework and build setup.
 - **Testing:** how to capture and replay recorded data from a real installation.

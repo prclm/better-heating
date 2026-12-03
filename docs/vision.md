@@ -4,6 +4,8 @@
 
 A Home Assistant integration that treats the heating installation as one system: rooms, heating circuits and the heat generator. It observes, explains and gradually optimises, and the user always stays in control.
 
+The initial focus is heating-system optimisation. A broader view of the home's thermal climate can include optional ventilation advice, helping people make decisions that are difficult to automate. Cooling coordination is a possible future direction, not part of the initial scope.
+
 ## Principles
 
 1. **Observe first, act later.** The first versions diagnose and recommend. Active control is opt-in, bounded and reversible.
@@ -16,6 +18,7 @@ A Home Assistant integration that treats the heating installation as one system:
 8. **Extensible.** Smart features are modules that can be added later.
 9. **Bring existing integrations together.** Reuse their capabilities and Home Assistant's home context; do not duplicate or compete with their responsibilities.
 10. **Distinguish measurements from estimates.** Consumption and costs are observations; savings are comparisons against an uncertain baseline.
+11. **Include people in the loop.** Make relevant advice visible and optionally notify the user when human action may help, without assuming that advice was followed.
 
 ## Non-goals (initially)
 
@@ -23,6 +26,7 @@ A Home Assistant integration that treats the heating installation as one system:
 - Hydraulic design or heat-load calculation.
 - Controlling individual room valves (that stays with room thermostats such as Better Thermostat).
 - Replacing Home Assistant's Energy dashboard, energy accounting or existing climate integrations.
+- Controlling or optimising air conditioning and cooling systems.
 - Cloud services.
 
 ## First target installation

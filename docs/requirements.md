@@ -51,6 +51,12 @@ Status: draft. IDs are stable so they can be referenced from issues.
 - **F-30** When sufficient comparable data exists, estimate energy and cost savings against a stated baseline, showing assumptions, comparison periods, relevant weather and comfort differences, and uncertainty. Otherwise show that an estimate is unavailable.
 - **F-31** Use Home Assistant areas and other available home context to help map rooms, while allowing explicit circuit assignments and corrections.
 - **F-32** Record ventilation and window-related context as optional diagnostic input, without replacing existing ventilation or window-control integrations.
+- **F-33** Optionally show existing ventilation recommendations, for example from Thermal Comfort, on the dashboard with their source, affected room and availability, where known. The user decides whether to act; do not generate recommendations or control ventilation in the initial scope.
+- **F-34** Allow users to opt in to notifications about available ventilation recommendations using Home Assistant notification facilities. Avoid repeated notifications for unchanged advice, and allow users to configure or disable them.
+- **F-35** Where available, correlate optional window-contact states, including those exposed by Better Thermostat, with ventilation recommendations. An open window is an observation, not proof of effective ventilation.
+- **F-36** Explore room temperature drops and outdoor temperature as supporting evidence when contacts are unavailable or incomplete. Label any inferred ventilation as uncertain and show missing, stale or insufficient data explicitly; never assume a recommendation was followed.
+
+Heating-system optimisation remains the priority. Better Thermostat's air-conditioning support may inform future cooling coordination, but cooling control and optimisation are outside the initial scope.
 
 ## Non-functional
 

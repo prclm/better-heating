@@ -19,6 +19,7 @@ Take concepts, not code, unless the licence has been checked. AGPL code has lice
 - Gas consumption may be reported as volume or energy, and a meter may cover more than heating. Check units, reset behaviour, tariff history and allocation before analysing it.
 - The open [Open Home Foundation physical-space roadmap proposal](https://github.com/OpenHomeFoundation/roadmap/issues/83) explores structures, nested areas and connections. It is a proposal, not an available API or a committed implementation detail. Continue using existing Home Assistant areas until supported alternatives are verified.
 - Thermal Comfort's ventilation advice and Better Thermostat's window handling are possible optional context. Ventilation may change measured heat loss; do not interpret an open window as evidence of poor insulation.
+- Investigate using optional window contacts and room temperature trends as evidence of ventilation. Contact state shows a window opening, not effective air exchange; temperature drops have multiple causes and depend on sensor placement, outdoor conditions and duration.
 
 ## Better Thermostat: per-room diagnostics
 

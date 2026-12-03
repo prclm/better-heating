@@ -47,6 +47,7 @@ Adapter kinds:
 - Required: standard `climate` entity (target, current temperature, `hvac_action`/mode).
 - Optional with Better Thermostat: call-for-heat, heating blocked by, window/door state, degraded mode, temperature slope, learned heating power and heat loss (K/min, not watts), PID/MPC diagnostics.
 - Every optional signal is capability-checked at runtime; missing or stale data is marked, never assumed.
+- A room entity may also support cooling. Do not interpret a cooling action as heating demand; cooling coordination is outside the initial scope.
 
 ## Existing integration boundaries
 
@@ -89,7 +90,16 @@ Home Assistant areas can help discover and present rooms, but a physical area is
 
 - **Dashboard strategy:** generates an overview (system, circuits and rooms, history, optimisation, status/safety).
 - Include measured consumption and cost trends and, when supported by data, clearly labelled savings estimates and their baseline.
+- Optionally display existing ventilation advice, such as a selected Thermal Comfort entity, as actionable information for a person. Identify its source and room where known, and show unavailable or stale states; do not generate advice or operate ventilation.
 - **Sidebar panel:** monitoring, cycles, review queue, suggestions, settings, what-if playground (later).
+
+## Human interaction
+
+- The dashboard presents recommendations and their context so the user can decide what to do. Optionally, Home Assistant notifications can surface ventilation advice without requiring automated window control.
+- Notifications are opt-in and configurable; avoid repeating unchanged advice. A notification or acknowledgement does not prove that the user acted.
+- Optional window contacts, including Better Thermostat's reported window state, can show an observed open/close period. A contact alone does not establish how effective ventilation was or why the window was opened.
+- A room temperature drop, considered with outdoor temperature and sensor placement, may provide supporting evidence. Other causes such as heating setbacks or sensor disturbances make it uncertain; label inferences separately from contact observations, and report unavailable or stale inputs. If evidence is insufficient, ventilation remains unknown.
+- Thermal Comfort remains the source of its advice. Missing or stale input is reported rather than converted into a recommendation.
 
 ## Integration with Home Assistant
 

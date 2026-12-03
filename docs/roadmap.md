@@ -7,3 +7,5 @@
 4. **Bounded control:** opt-in writes with limits, change log and fallback.
 5. **Learning and smart modules:** curve shift by forecast, DHW/buffer boost, humidity constraint, schedules.
 6. **Frontend panel and further adapters.**
+
+Optional ventilation advice in the dashboard and opt-in notifications support human decisions alongside the heating overview; their delivery phase remains open. Cooling and air-conditioning coordination are possible future research, not part of the initial heating-focused roadmap.
