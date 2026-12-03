@@ -6,25 +6,6 @@ Better Heating is a Home Assistant integration intended to do for the **heat gen
 
 Better Heating brings existing integrations together rather than replacing them: BSB-LAN can provide access to the generator, room thermostats manage rooms, and Home Assistant supplies the home context and existing energy data.
 
-## Installation
-
-Requires Home Assistant 2026.11 or newer.
-
-[![Open Better Heating in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=prclm&repository=better-heating&category=integration)
-
-1. In **Settings > Marketplace**, select **Add from link** and enter `https://github.com/prclm/better-heating` as an integration.
-2. Install Better Heating and restart Home Assistant.
-3. Go to **Settings > Devices & services > Add integration**, search for **Better Heating**, and complete setup.
-4. Open **Better Heating** in the sidebar.
-
-After installation and restart, you can also use this button to start setup:
-
-[![Add Better Heating to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=better_heating)
-
-Setup creates one virtual Better Heating installation in the device registry. The sidebar is a placeholder; no heating data is read and no controls or entities are created. Removing the integration removes the sidebar entry. Only one installation can be configured at this stage.
-
-Alternatively, copy `custom_components/better_heating` into your Home Assistant configuration's `custom_components` directory and restart Home Assistant.
-
 ## Why
 
 Smart room thermostats only regulate the room. The heat generator usually follows its own heating curve and knows nothing about them, so rooms and generator can work against each other (see [research notes](docs/research.md)).
@@ -49,6 +30,21 @@ Smart room thermostats only regulate the room. The heat generator usually follow
 | [Open questions](docs/open-questions.md) | Decisions and research still to do |
 | [Roadmap](docs/roadmap.md) | Phased plan |
 
-## Language
+## Installation
 
-All project content (documentation, code, comments, issues, commits) is written in English.
+Requires Home Assistant 2026.11 or newer.
+
+[![Open Better Heating in the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=prclm&repository=better-heating&category=integration)
+
+1. In **Settings > Marketplace**, select **Add from link** and enter `https://github.com/prclm/better-heating` as an integration.
+2. Install Better Heating and restart Home Assistant.
+3. Go to **Settings > Devices & services > Add integration**, search for **Better Heating**, and complete setup.
+4. Open **Better Heating** in the sidebar.
+
+After installation and restart, you can also use this button to start setup:
+
+[![Add Better Heating to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=better_heating)
+
+Setup creates one virtual Better Heating installation in the device registry. The sidebar is a placeholder; no heating data is read and no controls or entities are created. Removing the integration removes the sidebar entry. Only one installation can be configured at this stage.
+
+Alternatively, copy `custom_components/better_heating` into your Home Assistant configuration's `custom_components` directory and restart Home Assistant.
