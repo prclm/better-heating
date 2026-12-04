@@ -10,7 +10,7 @@ from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
-from .onboarding import discover_areas, discover_bsblan
+from .onboarding import discover_areas, discover_bsblan, discover_entities, discover_zone_devices
 
 
 def _select(options, multiple=False):
@@ -35,30 +35,12 @@ def validate_model(model):
     if not model["name"].strip():
         return "name_required"
     generators, circuits, zones = model["generators"], model["circuits"], model["zones"]
-    if not generators or not circuits or not zones:
-        return "incomplete"
     all_items = generators + circuits + zones
     ids = [item["id"] for item in all_items]
     if len(set(ids)) != len(ids) or any(not item["name"].strip() for item in all_items):
         return "invalid_model"
-    central = {item["id"] for item in generators if item["kind"] in ("central", "both")}
-    decentral = {item["id"] for item in generators if item["kind"] in ("decentral", "both")}
     if any(item["kind"] not in ("central", "decentral", "both") for item in generators):
         return "invalid_model"
-    circuit_ids = {item["id"] for item in circuits}
-    if any(item["generator_id"] not in central for item in circuits):
-        return "invalid_relationship"
-    for zone in zones:
-        if not zone["circuit_ids"] and not zone["generator_ids"]:
-            return "invalid_relationship"
-        if not set(zone["circuit_ids"]) <= circuit_ids or not set(zone["generator_ids"]) <= decentral:
-            return "invalid_relationship"
-    if any(not any(circuit["id"] in zone["circuit_ids"] for zone in zones) for circuit in circuits):
-        return "unassigned_circuit"
-    if any(not any(circuit["generator_id"] == generator for circuit in circuits) for generator in central):
-        return "unassigned_generator"
-    if any(not any(generator in zone["generator_ids"] for zone in zones) for generator in decentral):
-        return "unassigned_generator"
     return None
 
 
@@ -173,8 +155,6 @@ class SystemFlow:
     async def async_step_circuit(self, user_input=None):
         current = self.current or {}
         generators = [item for item in self.model["generators"] if item["kind"] in ("central", "both")]
-        if not generators:
-            return await self.async_step_menu(errors={"base": "central_required"})
         _, circuits = discover_bsblan(self.hass)
         options = _with_missing(_choices(circuits), [current["source"]] if current.get("source") else [])
         if user_input is not None:
@@ -183,14 +163,15 @@ class SystemFlow:
                 return await self.async_step_menu()
             if user_input["name"].strip():
                 self._save_item({
-                    "name": user_input["name"].strip(), "generator_id": user_input["generator_id"],
+                    "name": user_input["name"].strip(), "generator_id": user_input.get("generator_id", ""),
                     "source": user_input.get("source", ""),
                 })
                 return await self.async_step_menu()
         generator_options = _with_missing(_choices(generators), [current["generator_id"]] if current.get("generator_id") else [])
         schema = {
             vol.Required("name", default=current.get("name", "")): str,
-            vol.Required("generator_id", default=current.get("generator_id", generators[0]["id"])): _select(generator_options),
+            vol.Optional("generator_id", default=current.get("generator_id", "")): _select(
+                [_option("", "Not linked")] + generator_options),
             vol.Optional("source", default=current.get("source", "")): _select(
                 [_option("", "None / manually entered")] + options
             ),
@@ -202,35 +183,25 @@ class SystemFlow:
 
     async def async_step_zone(self, user_input=None):
         current = self.current or {}
-        areas, unassigned = discover_areas(self.hass)
-        source_options = []
-        for area in areas:
-            for source in area["sources"]:
-                source_options.append(_option(
-                    source["entity_id"],
-                    f'{area["name"]}: {source["name"]} ({source["entity_id"]}, {source["integration"]}{"; disabled" if source["disabled"] else ""})',
-                ))
-        for source in unassigned:
-            source_options.append(_option(
-                source["entity_id"],
-                f'Unassigned: {source["name"]} ({source["entity_id"]}, {source["integration"]}{"; disabled" if source["disabled"] else ""})',
-            ))
+        areas, _ = discover_areas(self.hass)
         decentral = [item for item in self.model["generators"] if item["kind"] in ("decentral", "both")]
         if user_input is not None:
             if user_input.get("delete") and self.current:
                 self.model["zones"].remove(self.current)
                 return await self.async_step_menu()
             if user_input["name"].strip():
-                self._save_item({
+                self.zone_draft = {
                     "name": user_input["name"].strip(),
                     "area_ids": user_input.get("area_ids", []),
-                    "source_entity_ids": user_input.get("source_entity_ids", []),
+                    "source_entity_ids": current.get("source_entity_ids", []),
                     "circuit_ids": user_input.get("circuit_ids", []),
                     "generator_ids": user_input.get("generator_ids", []),
-                })
-                return await self.async_step_menu()
+                    "device_ids": current.get("device_ids", []),
+                    "entities": current.get("entities", {}),
+                }
+                return await self.async_step_zone_devices()
         area_options = [
-            _option(area["id"], f'{area["name"]}{" (suggested)" if area["sources"] else ""}')
+            _option(area["id"], f'{area["name"]}{" — " + ", ".join(sorted({"Better Thermostat" if source["integration"] == "better_thermostat" else "Thermal Comfort" for source in area["sources"]})) + " found" if area["sources"] else ""}')
             for area in areas
         ]
         selected_areas = current.get("area_ids", self.legacy_area_ids if not self.model["zones"] else [])
@@ -238,8 +209,6 @@ class SystemFlow:
             vol.Required("name", default=current.get("name", "")): str,
             vol.Optional("area_ids", default=selected_areas): _select(
                 _with_missing(area_options, selected_areas), True),
-            vol.Optional("source_entity_ids", default=current.get("source_entity_ids", [])): _select(
-                _with_missing(source_options, current.get("source_entity_ids", [])), True),
             vol.Optional("circuit_ids", default=current.get("circuit_ids", [])): _select(
                 _with_missing(_choices(self.model["circuits"]), current.get("circuit_ids", [])), True),
             vol.Optional("generator_ids", default=current.get("generator_ids", [])): _select(
@@ -249,6 +218,81 @@ class SystemFlow:
             schema[vol.Optional("delete", default=False)] = bool
         return self.async_show_form(step_id="zone", data_schema=vol.Schema(schema),
                                     errors={"base": "name_required"} if user_input is not None else {})
+
+    async def async_step_zone_devices(self, user_input=None):
+        """Link discovered virtual devices from the selected areas."""
+        if user_input is not None:
+            self.zone_draft["device_ids"] = user_input.get("device_ids", [])
+            return await self.async_step_zone_entities()
+        options = _choices(discover_zone_devices(self.hass, self.zone_draft["area_ids"]))
+        selected = self.zone_draft["device_ids"]
+        if not selected and self.current and "device_ids" not in self.current:
+            legacy = set(self.zone_draft["source_entity_ids"])
+            available = {option["value"] for option in options}
+            selected = sorted({
+                source["device_id"]
+                for area in discover_areas(self.hass)[0]
+                for source in area["sources"]
+                if source["entity_id"] in legacy and source["device_id"] in available
+            })
+        return self.async_show_form(
+            step_id="zone_devices",
+            data_schema=vol.Schema({
+                vol.Optional("device_ids", default=selected): _select(
+                    _with_missing(options, selected), True),
+            }),
+        )
+
+    async def async_step_zone_entities(self, user_input=None):
+        """Choose a separate entity for each data purpose."""
+        purposes = ("thermostat", "room_temperature", "humidity", "dew_point")
+        if user_input is not None:
+            self.zone_draft["entities"] = {
+                purpose: user_input[purpose] for purpose in purposes if user_input.get(purpose)
+            }
+            if "legacy_sources" in user_input:
+                self.zone_draft["source_entity_ids"] = user_input["legacy_sources"]
+            self._save_item(self.zone_draft)
+            return await self.async_step_menu()
+        available = discover_entities(self.hass)
+        selected_devices = set(self.zone_draft["device_ids"])
+        schema = {}
+        for purpose in purposes:
+            def rank(entity):
+                matched = (
+                    (purpose == "thermostat" and entity["domain"] == "climate")
+                    or (purpose == "room_temperature" and (
+                        entity["domain"] == "climate" or
+                        (entity["device_class"] == "temperature" and entity["platform"] != "thermal_comfort")
+                    ))
+                    or (purpose == "humidity" and (
+                        entity["domain"] == "climate" or entity["device_class"] == "humidity"
+                    ))
+                    or (purpose == "dew_point" and entity["platform"] == "thermal_comfort"
+                        and entity["unique_id"].lower().endswith("dew_point"))
+                )
+                return (not (entity["device_id"] in selected_devices and matched), entity["name"].casefold())
+            options = []
+            for entity in sorted(available, key=rank):
+                suggested = not rank(entity)[0]
+                options.append(_option(
+                    entity["entity_id"],
+                    f'{entity["name"]} ({entity["entity_id"]})'
+                    f'{" — suggested" if suggested else ""}{" — disabled" if entity["disabled"] else ""}',
+                ))
+            selected = self.zone_draft["entities"].get(purpose, "")
+            options = _with_missing(options, [selected] if selected else [])
+            schema[vol.Optional(purpose, default=selected)] = _select(
+                [_option("", "Not selected")] + options)
+        legacy = self.zone_draft["source_entity_ids"]
+        if legacy:
+            options = [
+                _option(entity["entity_id"], f'{entity["name"]} ({entity["entity_id"]})')
+                for entity in available if entity["entity_id"] in legacy
+            ]
+            schema[vol.Optional("legacy_sources", default=legacy)] = _select(
+                _with_missing(options, legacy), True)
+        return self.async_show_form(step_id="zone_entities", data_schema=vol.Schema(schema))
 
     async def async_step_confirm(self, user_input=None):
         if user_input is not None:
@@ -265,9 +309,9 @@ class SystemFlow:
         names = {item["id"]: item["name"] for item in self.model["generators"] + self.model["circuits"]}
         lines = [self.model["name"]]
         lines += [f'{item["name"]} ({item["kind"]}, source: {item["source"] or "manual"})' for item in self.model["generators"]]
-        lines += [f'{item["name"]} <- {names[item["generator_id"]]} (source: {item["source"] or "manual"})' for item in self.model["circuits"]]
+        lines += [f'{item["name"]} <- {names.get(item["generator_id"], item["generator_id"] or "not linked")} (source: {item["source"] or "manual"})' for item in self.model["circuits"]]
         lines += [
-            f'{item["name"]} <- {", ".join(names[id] for id in item["circuit_ids"] + item["generator_ids"])}; areas: {", ".join(item["area_ids"]) or "none"}; sources: {", ".join(item["source_entity_ids"]) or "none"}'
+            f'{item["name"]} <- {", ".join(names.get(id, id + " (missing)") for id in item["circuit_ids"] + item["generator_ids"]) or "not linked"}; areas: {", ".join(item["area_ids"]) or "none"}; devices: {", ".join(item.get("device_ids", [])) or "none"}; entities: {", ".join(f"{purpose}: {entity}" for purpose, entity in item.get("entities", {}).items()) or "none"}; previous sources: {", ".join(item.get("source_entity_ids", [])) or "none"}'
             for item in self.model["zones"]
         ]
         return "\n\n".join(lines)

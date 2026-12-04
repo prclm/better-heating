@@ -140,6 +140,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.hass = SimpleNamespace(
             data={},
             http=SimpleNamespace(async_register_static_paths=AsyncMock()),
+            states=SimpleNamespace(get=lambda entity_id: None, async_all=lambda: []),
             config_entries=SimpleNamespace(
                 async_entries=lambda domain: [entry for entry in self.entries if entry.domain == domain],
                 async_update_entry=Mock(),
@@ -179,11 +180,13 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await flow.async_step_menu({"action": "zones"})
         await flow.async_step_choose({"item": "__new__"})
         circuit_ids = [item["id"] for item in flow.model["circuits"]]
-        await flow.async_step_zone({
+        self.assertEqual((await flow.async_step_zone({
             "name": "Living", "area_ids": ["living", "kitchen"],
-            "source_entity_ids": ["climate.living"], "circuit_ids": circuit_ids,
+            "circuit_ids": circuit_ids,
             "generator_ids": [decentral_id],
-        })
+        }))["step_id"], "zone_devices")
+        self.assertEqual((await flow.async_step_zone_devices({"device_ids": []}))["step_id"], "zone_entities")
+        await flow.async_step_zone_entities({"thermostat": "climate.living"})
         self.assertEqual((await flow.async_step_menu({"action": "finish"}))["step_id"], "confirm")
         self.assertEqual((await flow.async_step_confirm({"confirm": False}))["step_id"], "menu")
         result = await flow.async_step_confirm({"confirm": True})
@@ -225,11 +228,16 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             6,
         )
 
-    async def test_invalid_relations_are_not_saved(self):
+    async def test_incomplete_models_and_unlinked_items_are_saved(self):
         flow = self.flow_module.BetterHeatingConfigFlow()
         flow.hass = self.hass
         await flow.async_step_user({"name": "House"})
-        self.assertEqual((await flow.async_step_menu({"action": "finish"}))["errors"]["base"], "incomplete")
+        self.assertEqual((await flow.async_step_menu({"action": "finish"}))["step_id"], "confirm")
+        await flow.async_step_menu({"action": "circuits"})
+        await flow.async_step_choose({"item": "__new__"})
+        await flow.async_step_circuit({"name": "Unlinked"})
+        self.assertEqual(flow.model["circuits"][0]["generator_id"], "")
+        self.assertEqual((await flow.async_step_menu({"action": "finish"}))["step_id"], "confirm")
         flow.model = {
             "name": "House",
             "generators": [{"id": "g", "name": "Boiler", "kind": "central", "source": ""}],
@@ -237,11 +245,9 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             "zones": [{"id": "z", "name": "Zone", "area_ids": [], "source_entity_ids": [],
                        "circuit_ids": ["deleted"], "generator_ids": []}],
         }
-        self.assertEqual((await flow.async_step_menu({"action": "finish"}))["errors"]["base"], "invalid_relationship")
-        flow.model["zones"][0]["circuit_ids"] = ["c"]
+        self.assertEqual((await flow.async_step_menu({"action": "finish"}))["step_id"], "confirm")
+        self.assertIn("deleted (missing)", flow._summary())
         self.assertIsNone(self.flow_module.validate_model(flow.model))
-        flow.model["circuits"][0]["generator_id"] = "deleted"
-        self.assertEqual(self.flow_module.validate_model(flow.model), "invalid_relationship")
 
     async def test_discovery_areas_and_bsblan_children(self):
         self.areas = [SimpleNamespace(id="bedroom", name="Bedroom"), SimpleNamespace(id="living", name="Living")]
@@ -267,6 +273,93 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         controllers, circuits = self.integration.discover_bsblan(self.hass)
         self.assertEqual([device["id"] for device in controllers], ["controller"])
         self.assertEqual([device["id"] for device in circuits], ["circuit"])
+
+    async def test_zone_discovery_is_area_filtered_and_suggestions_are_ranked(self):
+        self.areas = [SimpleNamespace(id="bedroom", name="Bedroom"), SimpleNamespace(id="living", name="Living")]
+        self.registry.devices = {
+            "bt": SimpleNamespace(id="bt", name="Thermostat", name_by_user=None, area_id="bedroom"),
+            "tc": SimpleNamespace(id="tc", name="Comfort", name_by_user=None, area_id="living"),
+        }
+        def entity(entity_id, platform, domain, device, area, unique_id, device_class=None):
+            return SimpleNamespace(
+                entity_id=entity_id, platform=platform, domain=domain, area_id=area,
+                device_id=device, name=entity_id, original_name=None, disabled_by=None,
+                unique_id=unique_id, device_class=device_class,
+            )
+        self.entities.update({
+            "climate.bed": entity("climate.bed", "better_thermostat", "climate", "bt", None, "bt"),
+            "sensor.dew": entity("sensor.dew", "thermal_comfort", "sensor", "tc", None, "tcdew_point", "temperature"),
+            "sensor.outside": entity("sensor.outside", "other", "sensor", None, None, "outside", "temperature"),
+        })
+        flow = self.flow_module.BetterHeatingConfigFlow()
+        flow.hass = self.hass
+        await flow.async_step_user({"name": "House"})
+        await flow.async_step_menu({"action": "zones"})
+        zone_form = await flow.async_step_choose({"item": "__new__"})
+        labels = [option["label"] for option in zone_form["data_schema"]["area_ids"]["options"]]
+        self.assertIn("Bedroom — Better Thermostat found", labels)
+        self.assertIn("Living — Thermal Comfort found", labels)
+        devices = await flow.async_step_zone({"name": "Bedroom", "area_ids": ["bedroom"]})
+        self.assertEqual([option["value"] for option in devices["data_schema"]["device_ids"]["options"]], ["bt"])
+        entities = await flow.async_step_zone_devices({"device_ids": ["bt"]})
+        thermostat = entities["data_schema"]["thermostat"]["options"]
+        self.assertEqual(thermostat[1]["value"], "climate.bed")
+        self.assertIn("suggested", thermostat[1]["label"])
+        self.assertIn("sensor.outside", [item["value"] for item in entities["data_schema"]["room_temperature"]["options"]])
+        await flow.async_step_zone_entities({"room_temperature": "sensor.outside"})
+        self.assertEqual(flow.model["zones"][0]["entities"], {"room_temperature": "sensor.outside"})
+
+    async def test_old_zone_sources_are_preserved(self):
+        old = {
+            "name": "House", "generators": [], "circuits": [],
+            "zones": [{"id": "z", "name": "Old", "area_ids": ["missing"],
+                       "source_entity_ids": ["climate.old"], "circuit_ids": [], "generator_ids": []}],
+        }
+        entry = self.entry("legacy", old)
+        flow = self.flow_module.BetterHeatingOptionsFlow()
+        flow.hass, flow.config_entry = self.hass, entry
+        await flow.async_step_init()
+        await flow.async_step_menu({"action": "zones"})
+        await flow.async_step_choose({"item": "z"})
+        await flow.async_step_zone({"name": "Old", "area_ids": ["missing"]})
+        await flow.async_step_zone_devices({"device_ids": []})
+        await flow.async_step_zone_entities({})
+        self.assertEqual(flow.model["zones"][0]["source_entity_ids"], ["climate.old"])
+        await flow.async_step_menu({"action": "zones"})
+        await flow.async_step_choose({"item": "z"})
+        await flow.async_step_zone({"name": "Old", "area_ids": ["missing"]})
+        await flow.async_step_zone_devices({"device_ids": []})
+        await flow.async_step_zone_entities({"legacy_sources": []})
+        self.assertEqual(flow.model["zones"][0]["source_entity_ids"], [])
+
+    async def test_dashboard_returns_only_entities_from_linked_devices_and_selected_sources(self):
+        model = {
+            "name": "House",
+            "generators": [{"id": "g", "name": "Boiler", "kind": "central", "source": "bsb"}],
+            "circuits": [],
+            "zones": [{"id": "z", "name": "Zone", "area_ids": [], "circuit_ids": [],
+                       "generator_ids": [], "device_ids": ["bt"], "source_entity_ids": [],
+                       "entities": {"humidity": "sensor.manual"}}],
+        }
+        self.entries = [self.entry("one", model)]
+        for entity_id, device_id in [
+            ("sensor.outside", "bsb"), ("climate.room", "bt"),
+            ("sensor.manual", None), ("sensor.unrelated", "other"),
+        ]:
+            self.entities[entity_id] = SimpleNamespace(
+                entity_id=entity_id, device_id=device_id,
+                platform="other", domain=entity_id.split(".")[0], name=None,
+                original_name=None, disabled_by=None, area_id=None,
+            )
+        self.registry.devices["bt"] = SimpleNamespace(id="bt", name="Room", name_by_user=None)
+        connection = Mock()
+        await self.integration.websocket_systems(self.hass, connection, {"id": 1})
+        payload = connection.send_result.call_args.args[1]
+        self.assertEqual(
+            {entity["entity_id"] for entity in payload["entities"]},
+            {"sensor.outside", "climate.room", "sensor.manual"},
+        )
+        self.assertEqual(payload["zone_devices"], [{"id": "bt", "name": "Room"}])
 
     async def test_legacy_selection_and_removed_device(self):
         entry = self.entry("legacy")

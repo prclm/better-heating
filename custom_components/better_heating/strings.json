@@ -32,8 +32,18 @@
       },
       "zone": {
         "title": "Heating zone",
-        "description": "Select areas and sources belonging to this zone. Areas with supported sources are marked as suggestions; unassigned sources are also listed. Select all circuits and decentral generators that supply the zone.",
-        "data": {"name": "Name", "area_ids": "Home Assistant areas", "source_entity_ids": "Better Thermostat and Thermal Comfort entities", "circuit_ids": "Heating circuits", "generator_ids": "Decentral generators", "delete": "Delete this zone"}
+        "description": "Select areas and optional supply relationships. Areas containing Better Thermostat or Thermal Comfort entities are marked with the integrations found.",
+        "data": {"name": "Name", "area_ids": "Home Assistant areas", "circuit_ids": "Heating circuits", "generator_ids": "Decentral generators", "delete": "Delete this zone"}
+      },
+      "zone_devices": {
+        "title": "Link zone devices",
+        "description": "Select the Better Thermostat and Thermal Comfort devices found in the selected areas. You can proceed without a device and choose entities manually in the next step.",
+        "data": {"device_ids": "Devices"}
+      },
+      "zone_entities": {
+        "title": "Choose zone entities",
+        "description": "Suitable entities from selected devices appear first as suggestions. Choose an entity for each purpose or leave it empty. All registered and currently available entities can be selected; climate entities use their current temperature or humidity attributes. Previously selected sources can be retained or removed.",
+        "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"}
       },
       "confirm": {
         "title": "Review your heating system",
@@ -43,12 +53,7 @@
     },
     "error": {
       "name_required": "Enter a name.",
-      "incomplete": "Add at least one generator, heating circuit and heating zone.",
-      "invalid_model": "The system has invalid or duplicate items.",
-      "invalid_relationship": "Check the generator, circuit and zone assignments.",
-      "unassigned_circuit": "Every heating circuit must supply at least one zone.",
-      "unassigned_generator": "Every central generator must supply a circuit and every decentral generator must supply a zone.",
-      "central_required": "Add a central generator before adding a heating circuit."
+      "invalid_model": "The system has invalid or duplicate items."
     }
   },
   "options": {
@@ -83,8 +88,18 @@
       },
       "zone": {
         "title": "Heating zone",
-        "description": "Areas with supported sources are marked as suggestions. Unassigned sources are also listed.",
-        "data": {"name": "Name", "area_ids": "Home Assistant areas", "source_entity_ids": "Better Thermostat and Thermal Comfort entities", "circuit_ids": "Heating circuits", "generator_ids": "Decentral generators", "delete": "Delete this zone"}
+        "description": "Select areas and optional supply relationships. Areas containing Better Thermostat or Thermal Comfort entities are marked with the integrations found.",
+        "data": {"name": "Name", "area_ids": "Home Assistant areas", "circuit_ids": "Heating circuits", "generator_ids": "Decentral generators", "delete": "Delete this zone"}
+      },
+      "zone_devices": {
+        "title": "Link zone devices",
+        "description": "Select the Better Thermostat and Thermal Comfort devices found in the selected areas. Existing selections remain visible even if no longer found. You can also choose entities manually in the next step.",
+        "data": {"device_ids": "Devices"}
+      },
+      "zone_entities": {
+        "title": "Choose zone entities",
+        "description": "Suitable entities from selected devices appear first as suggestions. Choose an entity for each purpose or leave it empty. All registered and currently available entities can be selected; climate entities use their current temperature or humidity attributes. Previously selected sources can be retained or removed.",
+        "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"}
       },
       "confirm": {
         "title": "Review your heating system",
@@ -94,12 +109,7 @@
     },
     "error": {
       "name_required": "Enter a name.",
-      "incomplete": "Add at least one generator, heating circuit and heating zone.",
-      "invalid_model": "The system has invalid or duplicate items.",
-      "invalid_relationship": "Check the generator, circuit and zone assignments.",
-      "unassigned_circuit": "Every heating circuit must supply at least one zone.",
-      "unassigned_generator": "Every central generator must supply a circuit and every decentral generator must supply a zone.",
-      "central_required": "Add a central generator before adding a heating circuit."
+      "invalid_model": "The system has invalid or duplicate items."
     }
   }
 }

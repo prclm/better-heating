@@ -26,6 +26,7 @@ def discover_areas(hass):
             "name": entity.name or entity.original_name or entity.entity_id,
             "integration": entity.platform,
             "disabled": entity.disabled_by is not None,
+            "device_id": entity.device_id,
         }
         if area_id in areas:
             areas[area_id]["sources"].append(source)
@@ -34,6 +35,73 @@ def discover_areas(hass):
     for area in areas.values():
         area["sources"].sort(key=lambda source: source["name"].casefold())
     return sorted(areas.values(), key=lambda area: area["name"].casefold()), unassigned
+
+
+def discover_zone_devices(hass, area_ids):
+    """Find supported devices associated with selected areas."""
+    areas, _ = discover_areas(hass)
+    registry = device_registry.async_get(hass)
+    devices = {}
+    for area in areas:
+        if area["id"] not in area_ids:
+            continue
+        for source in area["sources"]:
+            device_id = source["device_id"]
+            if not device_id:
+                continue
+            device = registry.async_get(device_id)
+            if not device:
+                continue
+            item = devices.setdefault(device_id, {
+                "id": device_id,
+                "name": device.name_by_user or device.name or device_id,
+                "integrations": set(),
+                "areas": set(),
+            })
+            item["integrations"].add(source["integration"])
+            item["areas"].add(area["name"])
+    return [
+        {
+            "id": item["id"],
+            "name": f'{item["name"]} ({", ".join(sorted(item["integrations"]))}; {", ".join(sorted(item["areas"]))})',
+        }
+        for item in sorted(devices.values(), key=lambda device: device["name"].casefold())
+    ]
+
+
+def discover_entities(hass):
+    """Return entity metadata for selection and display without fetching measurements."""
+    result = []
+    for entity in entity_registry.async_get(hass).entities.values():
+        state = hass.states.get(entity.entity_id)
+        result.append({
+            "entity_id": entity.entity_id,
+            "name": entity.name or entity.original_name or entity.entity_id,
+            "device_id": entity.device_id,
+            "platform": entity.platform,
+            "domain": entity.domain,
+            "device_class": (
+                state.attributes.get("device_class") if state else
+                getattr(entity, "device_class", None) or getattr(entity, "original_device_class", None)
+            ),
+            "unique_id": getattr(entity, "unique_id", None) or "",
+            "disabled": entity.disabled_by is not None,
+        })
+    known = {entity["entity_id"] for entity in result}
+    for state in hass.states.async_all():
+        if state.entity_id in known:
+            continue
+        result.append({
+            "entity_id": state.entity_id,
+            "name": state.name,
+            "device_id": None,
+            "platform": "",
+            "domain": state.entity_id.split(".", 1)[0],
+            "device_class": state.attributes.get("device_class"),
+            "unique_id": "",
+            "disabled": False,
+        })
+    return result
 
 
 def discover_bsblan(hass):

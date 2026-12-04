@@ -1,7 +1,7 @@
 # Roadmap (draft)
 
-0. **Concept and physical-system onboarding** (current): discover BSB-LAN, areas, Better Thermostat and Thermal Comfort; confirm generators, circuits, zones and their relationships; create per-system entries and virtual devices; allow corrections. Initially require a generator, circuit and zone.
-1. **Further modelling** (planned): support purely decentral systems without circuits and investigate multiple generators supplying one circuit.
+0. **Concept and physical-system onboarding** (current): discover BSB-LAN, areas, Better Thermostat and Thermal Comfort; confirm generators, circuits, zones and their relationships; create per-system entries and virtual devices; allow corrections and incomplete configuration. Show current states of linked sources in the sidebar.
+1. **Further modelling** (planned): investigate multiple generators supplying one circuit.
 2. **Spike and observation MVP** (later): inspect the real BSB-LAN installation and existing gas consumption and cost sources; record data; decide control targets and the licence. Add demand aggregation, consumption and cost trends, indicators and a dashboard overview. Read-only.
 3. **Diagnostics and suggestions:** cycle detection, onboarding check, recommendations with reasons, and savings estimates when comparable data supports them.
 4. **Bounded control:** opt-in writes with limits, change log and fallback.

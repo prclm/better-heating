@@ -14,7 +14,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN, PANEL_STATIC_URL, PANEL_URL_PATH
-from .onboarding import discover_areas, discover_bsblan
+from .onboarding import discover_areas, discover_bsblan, discover_entities
 
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 STATIC_REGISTERED = f"{DOMAIN}_static_registered"
@@ -76,15 +76,38 @@ async def websocket_systems(hass, connection, msg):
     """Return saved structures and currently discoverable sources."""
     areas, unassigned = discover_areas(hass)
     controllers, circuits = discover_bsblan(hass)
+    entries = hass.config_entries.async_entries(DOMAIN)
+    devices = set()
+    zone_devices = set()
+    entity_ids = set()
+    for entry in entries:
+        model = _model(entry)
+        if not model:
+            continue
+        devices.update(item["source"] for item in model["generators"] + model["circuits"] if item.get("source"))
+        for zone in model["zones"]:
+            devices.update(zone.get("device_ids", []))
+            zone_devices.update(zone.get("device_ids", []))
+            entity_ids.update(zone.get("source_entity_ids", []))
+            entity_ids.update(zone.get("entities", {}).values())
     connection.send_result(msg["id"], {
         "systems": [
             {"entry_id": entry.entry_id, "title": entry.title, "model": _model(entry)}
-            for entry in hass.config_entries.async_entries(DOMAIN)
+            for entry in entries
         ],
         "areas": areas,
         "unassigned_sources": unassigned,
         "controllers": controllers,
         "circuits": circuits,
+        "zone_devices": [
+            {"id": device.id, "name": device.name_by_user or device.name or device.id}
+            for device_id in sorted(zone_devices)
+            if (device := dr.async_get(hass).async_get(device_id)) is not None
+        ],
+        "entities": [
+            entity for entity in discover_entities(hass)
+            if entity["device_id"] in devices or entity["entity_id"] in entity_ids
+        ],
     })
 
 
