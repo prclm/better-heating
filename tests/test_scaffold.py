@@ -96,7 +96,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         modules = {
-            "probatio": SimpleNamespace(
+            "voluptuous": SimpleNamespace(
                 Required=lambda key, **kwargs: key,
                 Optional=lambda key, **kwargs: key,
                 Schema=lambda schema: schema,

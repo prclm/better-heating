@@ -3,7 +3,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
-import probatio as vol
+import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig

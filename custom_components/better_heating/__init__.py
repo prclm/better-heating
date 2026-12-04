@@ -3,7 +3,7 @@
 import asyncio
 from pathlib import Path
 
-import probatio as vol
+import voluptuous as vol
 
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
