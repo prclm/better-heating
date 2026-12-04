@@ -447,11 +447,10 @@ class SystemFlow:
         outdoor = self.model.get("outdoor", {})
         lines.append(
             "Outdoor conditions: "
-            + ", ".join(
+            + (", ".join(
                 f"{purpose}: {_display_entity_values(value)}"
                 for purpose, value in outdoor.items() if value
-            )
-            or "Outdoor conditions: not configured"
+            ) or "not configured")
         )
         lines += [f'{item["name"]} ({item["kind"]}, source: {item["source"] or "manual"})' for item in self.model["generators"]]
         lines += [f'{item["name"]} <- {names.get(item["generator_id"], item["generator_id"] or "not linked")} (source: {item["source"] or "manual"})' for item in self.model["circuits"]]
