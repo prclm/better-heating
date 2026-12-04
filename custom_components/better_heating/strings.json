@@ -12,8 +12,17 @@
       },
       "menu": {
         "title": "Configure your heating system",
-        "description": "**{system}**\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
+        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
         "data": {"action": "Next step"}
+      },
+      "outdoor": {
+        "title": "Outdoor conditions",
+        "description": "Choose system-wide outdoor temperature and humidity sources. BSB-LAN outdoor temperature sensors are suggested when identifiable. Weather entities can provide both values; standalone temperature and humidity sensors are also supported.",
+        "data": {"temperature": "Outdoor temperature", "humidity": "Outdoor humidity"},
+        "data_description": {
+          "temperature": "Temperature sensors with the temperature device class, or weather entities that expose temperature. An identifiable BSB-LAN outdoor sensor is preselected as a suggestion.",
+          "humidity": "Humidity sensors with the humidity device class, or weather entities that expose humidity."
+        }
       },
       "choose": {
         "title": "Add or edit",
@@ -42,8 +51,15 @@
       },
       "zone_entities": {
         "title": "Choose zone entities",
-        "description": "Suitable entities from selected devices appear first as suggestions. Choose an entity for each purpose or leave it empty. All registered and currently available entities can be selected; climate entities use their current temperature or humidity attributes. Previously selected sources can be retained or removed.",
-        "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"}
+        "description": "Choose one or more entities for each purpose. The searchable entity picker is limited to the selected areas and matching entity classes. Matching entities on linked devices are preselected as suggestions; review or change them. Leave a field empty if the data is not available.",
+        "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"},
+        "data_description": {
+          "thermostat": "Climate entities in the selected areas.",
+          "room_temperature": "Temperature sensors with the temperature device class, or climate entities that expose current_temperature.",
+          "humidity": "Humidity sensors with the humidity device class, or climate entities that expose current_humidity.",
+          "dew_point": "Thermal Comfort sensor entities with the temperature device class and dew point identity.",
+          "legacy_sources": "Existing source references from the previous onboarding. Keep or remove them."
+        }
       },
       "confirm": {
         "title": "Review your heating system",
@@ -60,7 +76,7 @@
     "step": {
       "init": {
         "title": "Configure your heating system",
-        "description": "**{system}**\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}",
+        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}",
         "data": {"action": "Next step"}
       },
       "system": {
@@ -69,7 +85,7 @@
       },
       "menu": {
         "title": "Configure your heating system",
-        "description": "**{system}**\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
+        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
         "data": {"action": "Next step"}
       },
       "choose": {
@@ -98,8 +114,24 @@
       },
       "zone_entities": {
         "title": "Choose zone entities",
-        "description": "Suitable entities from selected devices appear first as suggestions. Choose an entity for each purpose or leave it empty. All registered and currently available entities can be selected; climate entities use their current temperature or humidity attributes. Previously selected sources can be retained or removed.",
-        "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"}
+        "description": "Choose one or more entities for each purpose. The searchable entity picker is limited to the selected areas and matching entity classes. Matching entities on linked devices are preselected as suggestions; review or change them. Leave a field empty if the data is not available.",
+        "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"},
+        "data_description": {
+          "thermostat": "Climate entities in the selected areas.",
+          "room_temperature": "Temperature sensors with the temperature device class, or climate entities that expose current_temperature.",
+          "humidity": "Humidity sensors with the humidity device class, or climate entities that expose current_humidity.",
+          "dew_point": "Thermal Comfort sensor entities with the temperature device class and dew point identity.",
+          "legacy_sources": "Existing source references from the previous onboarding. Keep or remove them."
+        }
+      },
+      "outdoor": {
+        "title": "Outdoor conditions",
+        "description": "Choose system-wide outdoor temperature and humidity sources. BSB-LAN outdoor temperature sensors are suggested when identifiable. Weather entities can provide both values; standalone temperature and humidity sensors are also supported.",
+        "data": {"temperature": "Outdoor temperature", "humidity": "Outdoor humidity"},
+        "data_description": {
+          "temperature": "Temperature sensors with the temperature device class, or weather entities that expose temperature. An identifiable BSB-LAN outdoor sensor is preselected as a suggestion.",
+          "humidity": "Humidity sensors with the humidity device class, or weather entities that expose humidity."
+        }
       },
       "confirm": {
         "title": "Review your heating system",

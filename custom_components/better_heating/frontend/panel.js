@@ -12,23 +12,57 @@ class BetterHeatingPanel extends HTMLElement {
         header button { background: none; border: 0; color: inherit; cursor: pointer;
           font: inherit; margin-right: 16px; padding: 8px; }
         h1 { font-size: 20px; font-weight: 500; margin: 0; }
-        main { margin: 24px auto; max-width: 800px; padding: 0 16px; }
-        section { background: var(--card-background-color);
-          border-radius: var(--ha-card-border-radius, 12px); padding: 16px; }
-        h2 { margin-top: 0; } h3 { margin-bottom: 4px; }
-        .hint { color: var(--secondary-text-color); } .error { color: var(--error-color); }
+        .header-status { align-items: center; display: flex; font-size: 12px;
+          gap: 8px; margin-left: auto; opacity: 0.9; }
+        .spinner { animation: spin 0.8s linear infinite; border: 2px solid currentColor;
+          border-right-color: transparent; border-radius: 50%; display: none;
+          height: 12px; width: 12px; }
+        .spinner.active { display: inline-block; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+        main { margin: 24px auto; max-width: 1000px; padding: 0 16px; }
+        .dashboard { padding: 8px 0; }
+        .system-card, .node-card {
+          background: var(--card-background-color);
+          border: 1px solid var(--divider-color);
+          border-radius: var(--ha-card-border-radius, 12px);
+          margin: 16px 0;
+          padding: 20px;
+        }
+        .system-card { box-shadow: var(--ha-card-box-shadow, none); }
+        .system-header { align-items: baseline; display: flex; flex-wrap: wrap;
+          gap: 12px; justify-content: space-between; margin-bottom: 12px; }
+        h2, h3, h4 { margin: 0; }
+        h3 { font-size: 18px; }
+        h4 { font-size: 15px; font-weight: 500; margin-bottom: 8px; }
+        .node-grid { display: grid; gap: 16px;
+          grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); }
+        .node-card { margin: 0; padding: 16px; }
+        .source-card { background: var(--secondary-background-color);
+          border-radius: 8px; margin-top: 12px; padding: 12px; }
+        .reading-row, .node-detail { border-bottom: 1px solid var(--divider-color);
+          margin: 0; padding: 7px 0; overflow-wrap: anywhere; }
+        .reading-row:last-child, .node-detail:last-child { border-bottom: 0; }
+        .missing { color: var(--warning-color, var(--secondary-text-color)); }
+        .hint { color: var(--secondary-text-color); }
+        .error { color: var(--error-color); }
+        .edit-link { font-size: 14px; }
       </style>
       <header>
         <button type="button" aria-label="Toggle navigation menu">&#9776;</button>
         <h1>Better Heating</h1>
+        <div class="header-status" role="status" aria-live="polite">
+          <span id="spinner" class="spinner" aria-hidden="true"></span>
+          <span id="updated">Waiting for first update</span>
+        </div>
       </header>
       <main>
-        <section>
-          <h2>Heating systems</h2>
-          <p>To add or edit a system, open
-            <a href="/config/integrations/integration/better_heating">integration settings</a>.
-            Use Configure to edit a system.</p>
-          <button id="refresh" type="button">Refresh systems</button>
+        <section class="dashboard">
+          <div class="system-header">
+            <h2>Heating systems</h2>
+            <p>To add or edit a system, open
+              <a href="/config/integrations/integration/better_heating">integration settings</a>.
+              Use Configure to edit a system.</p>
+          </div>
           <div id="content" aria-live="polite">Loading systems...</div>
           <p class="hint">Only the confirmed structure is recorded. Heating analysis
             and control are not available.</p>
@@ -38,7 +72,21 @@ class BetterHeatingPanel extends HTMLElement {
     this.shadowRoot.querySelector("header button").addEventListener("click", () => {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
     });
-    this.shadowRoot.querySelector("#refresh").addEventListener("click", () => this.load());
+  }
+
+  connectedCallback() {
+    if (!this._pollTimer) {
+      this._pollTimer = setInterval(() => this.load(), 5000);
+    }
+    if (this._hass && !this._started) {
+      this._started = true;
+      this.load();
+    }
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._pollTimer);
+    this._pollTimer = undefined;
   }
 
   set hass(hass) {
@@ -46,126 +94,231 @@ class BetterHeatingPanel extends HTMLElement {
     if (!this._started) {
       this._started = true;
       this.load();
-    } else if (this.data) {
-      this.render();
     }
   }
 
   async load() {
-    const content = this.shadowRoot.querySelector("#content");
-    content.textContent = "Loading systems...";
+    if (!this._hass || this._loading) return;
+    this._loading = true;
+    this.shadowRoot.querySelector("#spinner").classList.add("active");
+    const updated = this.shadowRoot.querySelector("#updated");
+    if (!this.data) updated.textContent = "Loading systems...";
     try {
       this.data = await this._hass.callWS({ type: "better_heating/systems" });
       this.render();
+      this._lastUpdated = new Date();
+      updated.textContent = `Updated ${this._lastUpdated.toLocaleString()}`;
     } catch (error) {
-      content.textContent = "";
-      const message = document.createElement("p");
-      message.className = "error";
-      message.textContent = `Could not load systems: ${error.message || error}`;
-      const retry = document.createElement("button");
-      retry.textContent = "Try again";
-      retry.addEventListener("click", () => this.load());
-      content.append(message, retry);
+      updated.textContent = this._lastUpdated
+        ? `Update failed · last successful update ${this._lastUpdated.toLocaleString()}`
+        : "Update failed";
+      if (!this.data) {
+        const content = this.shadowRoot.querySelector("#content");
+        content.textContent = "";
+        const message = document.createElement("p");
+        message.className = "error";
+        message.textContent = `Could not load systems: ${error.message || error}`;
+        content.append(message);
+      }
+    } finally {
+      this._loading = false;
+      this.shadowRoot.querySelector("#spinner").classList.remove("active");
     }
   }
 
   render() {
-      const content = this.shadowRoot.querySelector("#content");
-      const data = this.data;
-      content.textContent = "";
-      const areas = new Map(data.areas.map((area) => [area.id, area.name]));
-      const sources = new Map(
-        [...data.areas.flatMap((area) => area.sources), ...data.unassigned_sources]
-          .map((source) => [source.entity_id, `${source.name} (${source.entity_id})${source.disabled ? " — disabled" : ""}`])
-      );
-      const devices = new Map(
-        [...data.controllers, ...data.circuits, ...data.zone_devices].map((device) => [device.id, device.name])
-      );
-      const entities = new Map(data.entities.map((entity) => [entity.entity_id, entity]));
-      const reference = (map, id) => map.get(id) || `${id} (no longer available)`;
-      if (!data.systems.length) this.paragraph(content, "No systems configured.");
-      for (const system of data.systems) {
-        const title = document.createElement("h3");
-        title.textContent = system.model?.name || system.title;
-        content.append(title);
-        const edit = document.createElement("a");
-        edit.href = `/config/integrations/integration/better_heating?config_entry=${encodeURIComponent(system.entry_id)}`;
-        edit.textContent = "Find this system in integration settings";
-        content.append(edit);
-        const model = system.model;
-        if (!model) {
-          this.paragraph(content, "Setup is incomplete. Open integration settings and select Configure.");
-          continue;
-        }
-        const names = new Map([...model.generators, ...model.circuits].map((item) => [item.id, item.name]));
-        const generators = new Map(model.generators.map((item) => [item.id, item]));
-        for (const [category, label] of [["generators", "generator"], ["circuits", "heating circuit"], ["zones", "heating zone"]]) {
-          if (!model[category].length) this.paragraph(content, `Not configured: ${label}.`);
-        }
-        for (const item of model.generators) {
-          this.paragraph(content, `Generator: ${item.name} (${item.kind})${item.source ? ` — ${reference(devices, item.source)}` : " — manually entered"}`);
-          this.deviceReadings(content, item.source, data.entities);
-          if (["central", "both"].includes(item.kind) && !model.circuits.some((circuit) => circuit.generator_id === item.id)) {
-            this.paragraph(content, "No heating circuit linked.");
-          }
-          if (["decentral", "both"].includes(item.kind) && !model.zones.some((zone) => zone.generator_ids.includes(item.id))) {
-            this.paragraph(content, "No heating zone linked directly.");
-          }
-        }
-        for (const item of model.circuits) {
-          this.paragraph(content, `Heating circuit: ${item.name} — generator: ${item.generator_id ? reference(names, item.generator_id) : "not linked"}${item.source ? ` — ${reference(devices, item.source)}` : ""}`);
-          const generator = generators.get(item.generator_id);
-          if (generator && !["central", "both"].includes(generator.kind)) {
-            this.paragraph(content, "Linked generator is not configured as central.");
-          }
-          this.deviceReadings(content, item.source, data.entities);
-          if (!model.zones.some((zone) => zone.circuit_ids.includes(item.id))) {
-            this.paragraph(content, "No heating zone linked.");
-          }
-        }
-        for (const item of model.zones) {
-          this.paragraph(content, `Heating zone: ${item.name} — supplied by: ${[...item.circuit_ids, ...item.generator_ids].map((id) => reference(names, id)).join(", ") || "not linked"}`);
-          for (const id of item.generator_ids) {
-            const generator = generators.get(id);
-            if (generator && !["decentral", "both"].includes(generator.kind)) {
-              this.paragraph(content, `${generator.name} is not configured as decentral.`);
-            }
-          }
-          this.paragraph(content, `Areas: ${item.area_ids.map((id) => reference(areas, id)).join(", ") || "none"}; previous sources: ${(item.source_entity_ids || []).map((id) => reference(sources, id)).join(", ") || "none"}`);
-          const shown = new Set();
-          for (const id of item.device_ids || []) {
-            this.paragraph(content, `Device: ${reference(devices, id)}`);
-          }
-          for (const [purpose, entityId] of Object.entries(item.entities || {})) {
-            this.reading(content, purpose.replaceAll("_", " "), entityId, entities.get(entityId), purpose);
-            shown.add(entityId);
-          }
-          for (const id of item.device_ids || []) {
-            this.deviceReadings(content, id, data.entities, shown);
-          }
-          for (const id of item.source_entity_ids || []) {
-            if (!shown.has(id)) this.reading(content, "Previous source", id, entities.get(id));
-          }
+    const content = this.shadowRoot.querySelector("#content");
+    const data = this.data;
+    content.textContent = "";
+    const areas = new Map(data.areas.map((area) => [area.id, area.name]));
+    const sources = new Map(
+      [...data.areas.flatMap((area) => area.sources), ...data.unassigned_sources]
+        .map((source) => [source.entity_id, `${source.name} (${source.entity_id})${source.disabled ? " — disabled" : ""}`])
+    );
+    const devices = new Map(
+      [...data.controllers, ...data.circuits, ...data.zone_devices].map((device) => [device.id, device.name])
+    );
+    const entities = new Map(data.entities.map((entity) => [entity.entity_id, entity]));
+    const reference = (map, id) => map.get(id) || `${id} (no longer available)`;
+    if (!data.systems.length) this.paragraph(content, "No systems configured.");
+    for (const system of data.systems) {
+      const systemCard = document.createElement("article");
+      systemCard.className = "system-card";
+      const header = document.createElement("div");
+      header.className = "system-header";
+      const title = document.createElement("h3");
+      title.textContent = system.model?.name || system.title;
+      const edit = document.createElement("a");
+      edit.className = "edit-link";
+      edit.href = `/config/integrations/integration/better_heating?config_entry=${encodeURIComponent(system.entry_id)}`;
+      edit.textContent = "Open integration settings";
+      header.append(title, edit);
+      systemCard.append(header);
+      content.append(systemCard);
+      const model = system.model;
+      if (!model) {
+        this.paragraph(systemCard, "Setup is incomplete. Open integration settings and select Configure.", true);
+        continue;
+      }
+      const nodeGrid = document.createElement("div");
+      nodeGrid.className = "node-grid";
+      systemCard.append(nodeGrid);
+      const outdoorCard = this.card(nodeGrid, "Outdoor conditions");
+      const outdoorEntities = new Set();
+      const outdoorGroups = new Map();
+      for (const [purpose, value] of Object.entries(model.outdoor || {})) {
+        for (const entityId of Array.isArray(value) ? value : [value]) {
+          if (!entityId) continue;
+          const entity = entities.get(entityId);
+          const platform = entity?.platform || "other";
+          if (!outdoorGroups.has(platform)) outdoorGroups.set(platform, []);
+          outdoorGroups.get(platform).push({
+            entityId, entity, purpose: `outdoor ${purpose}`, key: `outdoor_${purpose}`,
+          });
+          outdoorEntities.add(entityId);
         }
       }
+      for (const [platform, items] of outdoorGroups) {
+        const sourceCard = this.card(outdoorCard, this.integrationName(platform), "source-card");
+        for (const item of items) {
+          this.reading(sourceCard, item.purpose, item.entityId, item.entity, item.key);
+        }
+      }
+      if (!outdoorGroups.size) this.paragraph(outdoorCard, "No outdoor entities selected.", true);
+      const names = new Map([...model.generators, ...model.circuits].map((item) => [item.id, item.name]));
+      const generators = new Map(model.generators.map((item) => [item.id, item]));
+      for (const [category, label] of [["generators", "Generator"], ["circuits", "Heating circuit"], ["zones", "Heating zone"]]) {
+        if (!model[category].length) {
+          const card = this.card(nodeGrid, label);
+          this.paragraph(card, "Not configured.", true);
+        }
+      }
+      for (const item of model.generators) {
+        const card = this.card(nodeGrid, `Generator · ${item.name}`);
+        this.paragraph(card, `Supply type: ${item.kind}`, false, "node-detail");
+        if (item.source) {
+          this.paragraph(card, `BSB-LAN controller: ${reference(devices, item.source)}`, false, "node-detail");
+          this.deviceReadings(card, item.source, data.entities, outdoorEntities);
+        } else {
+          this.paragraph(card, "No BSB-LAN controller linked.", true);
+        }
+        if (["central", "both"].includes(item.kind) && !model.circuits.some((circuit) => circuit.generator_id === item.id)) {
+          this.paragraph(card, "No heating circuit linked.", true);
+        }
+        if (["decentral", "both"].includes(item.kind) && !model.zones.some((zone) => zone.generator_ids.includes(item.id))) {
+          this.paragraph(card, "No heating zone linked directly.", true);
+        }
+      }
+      for (const item of model.circuits) {
+        const card = this.card(nodeGrid, `Heating circuit · ${item.name}`);
+        this.paragraph(card, `Generator: ${item.generator_id ? reference(names, item.generator_id) : "not linked"}`, !item.generator_id, "node-detail");
+        if (item.source) {
+          this.paragraph(card, `BSB-LAN circuit: ${reference(devices, item.source)}`, false, "node-detail");
+          this.deviceReadings(card, item.source, data.entities);
+        } else {
+          this.paragraph(card, "No BSB-LAN circuit linked.", true);
+        }
+        const generator = generators.get(item.generator_id);
+        if (generator && !["central", "both"].includes(generator.kind)) {
+          this.paragraph(card, "Linked generator is not configured as central.", true);
+        }
+        if (!model.zones.some((zone) => zone.circuit_ids.includes(item.id))) {
+          this.paragraph(card, "No heating zone linked.", true);
+        }
+      }
+      for (const item of model.zones) {
+        const card = this.card(nodeGrid, `Heating zone · ${item.name}`);
+        this.paragraph(card, `Areas: ${item.area_ids.map((id) => reference(areas, id)).join(", ") || "none"}`, !item.area_ids.length, "node-detail");
+        this.paragraph(card, `Supplied by: ${[...item.circuit_ids, ...item.generator_ids].map((id) => reference(names, id)).join(", ") || "not linked"}`, !item.circuit_ids.length && !item.generator_ids.length, "node-detail");
+        for (const id of item.generator_ids) {
+          const generator = generators.get(id);
+          if (generator && !["decentral", "both"].includes(generator.kind)) {
+            this.paragraph(card, `${generator.name} is not configured as decentral.`, true);
+          }
+        }
+        const shown = new Set();
+        const grouped = new Map();
+        for (const [purpose, value] of Object.entries(item.entities || {})) {
+          for (const entityId of Array.isArray(value) ? value : [value]) {
+            const entity = entities.get(entityId);
+            const platform = entity?.platform || "other";
+            if (!grouped.has(platform)) grouped.set(platform, []);
+            grouped.get(platform).push({
+              entityId, entity, purpose: purpose.replaceAll("_", " "), key: purpose,
+            });
+            shown.add(entityId);
+          }
+        }
+        for (const [platform, items] of grouped) {
+          const sourceCard = this.card(card, this.integrationName(platform), "source-card");
+          for (const item of items) {
+            this.reading(sourceCard, item.purpose, item.entityId, item.entity, item.key);
+          }
+        }
+        for (const id of item.device_ids || []) {
+          const device = data.zone_devices.find((candidate) => candidate.id === id);
+          this.deviceReadings(card, id, data.entities, shown, device?.name);
+        }
+        for (const id of item.source_entity_ids || []) {
+          if (!shown.has(id)) this.reading(card, "Previous source", id, entities.get(id));
+        }
+        if (!item.device_ids?.length && !grouped.size && !item.source_entity_ids?.length) {
+          this.paragraph(card, "No devices or entities linked.", true);
+        }
+      }
+    }
   }
 
-  deviceReadings(parent, deviceId, entities, shown = new Set()) {
+  integrationName(platform) {
+    return ({
+      bsblan: "BSB-LAN",
+      better_thermostat: "Better Thermostat",
+      thermal_comfort: "Thermal Comfort",
+    })[platform] || (platform ? `Other source · ${platform}` : "Other entities");
+  }
+
+  card(parent, heading, className = "node-card") {
+    const card = document.createElement("article");
+    card.className = className;
+    const title = document.createElement("h4");
+    title.textContent = heading;
+    card.append(title);
+    parent.append(card);
+    return card;
+  }
+
+  deviceReadings(parent, deviceId, entities, shown = new Set(), deviceName) {
     if (!deviceId) return;
     const found = entities.filter((entity) => entity.device_id === deviceId &&
       ["climate", "sensor", "binary_sensor", "number", "switch", "water_heater"].includes(entity.domain));
-    if (!found.length) this.paragraph(parent, "No source entities found for this device.");
-    for (const entity of found) {
-      if (shown.has(entity.entity_id)) continue;
-      this.reading(parent, entity.name, entity.entity_id, entity);
-      shown.add(entity.entity_id);
+    const visible = found.filter((entity) => !shown.has(entity.entity_id));
+    if (!visible.length) {
+      if (!found.length) {
+        const sourceCard = this.card(parent, `Linked device · ${deviceName || deviceId}`, "source-card");
+        this.paragraph(sourceCard, "No source entities found for this device.", true);
+      }
+      return;
+    }
+    const groups = new Map();
+    for (const entity of visible) {
+      const platform = entity.platform || "other";
+      if (!groups.has(platform)) groups.set(platform, []);
+      groups.get(platform).push(entity);
+    }
+    for (const [platform, group] of groups) {
+      const title = `${this.integrationName(platform)}${deviceName ? ` · ${deviceName}` : ""}`;
+      const sourceCard = this.card(parent, title, "source-card");
+      for (const entity of group) {
+        this.reading(sourceCard, entity.name, entity.entity_id, entity);
+        shown.add(entity.entity_id);
+      }
     }
   }
 
   reading(parent, label, entityId, entity, purpose) {
     const state = this._hass.states[entityId];
     if (!state) {
-      this.paragraph(parent, `${label}: ${entity?.disabled ? "disabled" : "unavailable or missing"} (${entityId})`);
+      this.paragraph(parent, `${label}: ${entity?.disabled ? "disabled" : "unavailable or missing"} (${entityId})`, true, "reading-row");
       return;
     }
     const attributes = state.attributes;
@@ -178,26 +331,33 @@ class BetterHeatingPanel extends HTMLElement {
       } else if (purpose === "humidity" && entityId.startsWith("climate.")) {
         value = attributes.current_humidity ?? "unknown";
         unit = "%";
+      } else if (purpose === "outdoor_temperature" && entity?.domain === "weather") {
+        value = attributes.temperature ?? "unknown";
+        unit = attributes.temperature_unit || this._hass.config.unit_system.temperature;
+      } else if (purpose === "outdoor_humidity" && entity?.domain === "weather") {
+        value = attributes.humidity ?? "unknown";
+        unit = "%";
       }
     }
-    this.paragraph(parent, `${label}: ${value}${unit && value !== "unknown" && value !== "unavailable" ? ` ${unit}` : ""} (${entityId})`);
+    this.paragraph(parent, `${label}: ${value}${unit && value !== "unknown" && value !== "unavailable" ? ` ${unit}` : ""} (${entityId})`, value === "unknown" || value === "unavailable", "reading-row");
     if (entityId.startsWith("climate.") && (!purpose || purpose === "thermostat") && !["unknown", "unavailable"].includes(state.state)) {
       const temperatureUnit = attributes.temperature_unit || this._hass.config.unit_system.temperature;
       for (const [key, name] of [["current_temperature", "Current temperature"], ["temperature", "Target temperature"], ["current_humidity", "Current humidity"], ["hvac_action", "HVAC action"], ["preset_mode", "Preset"]]) {
         if (attributes[key] == null) continue;
         const suffix = key.includes("temperature") ? ` ${temperatureUnit}` : key === "current_humidity" ? " %" : "";
-        this.paragraph(parent, `${name}: ${attributes[key]}${suffix}`);
+        this.paragraph(parent, `${name}: ${attributes[key]}${suffix}`, false, "reading-row");
       }
       if (entity?.platform === "better_thermostat") {
         for (const [key, name] of [["call_for_heat", "Call for heat"], ["heating_blocked_by", "Heating blocked by"], ["window_open", "Window open"], ["door_open", "Door open"]]) {
-          if (attributes[key] != null) this.paragraph(parent, `${name}: ${attributes[key]}`);
+          if (attributes[key] != null) this.paragraph(parent, `${name}: ${attributes[key]}`, false, "reading-row");
         }
       }
     }
   }
 
-  paragraph(parent, text) {
+  paragraph(parent, text, missing = false, className = "") {
     const paragraph = document.createElement("p");
+    paragraph.className = `${className}${missing ? " missing" : ""}`.trim();
     paragraph.textContent = text;
     parent.append(paragraph);
   }

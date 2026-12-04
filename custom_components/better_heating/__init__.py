@@ -89,7 +89,10 @@ async def websocket_systems(hass, connection, msg):
             devices.update(zone.get("device_ids", []))
             zone_devices.update(zone.get("device_ids", []))
             entity_ids.update(zone.get("source_entity_ids", []))
-            entity_ids.update(zone.get("entities", {}).values())
+            for value in zone.get("entities", {}).values():
+                entity_ids.update(value if isinstance(value, list) else [value])
+        for value in model.get("outdoor", {}).values():
+            entity_ids.update(value if isinstance(value, list) else [value])
     connection.send_result(msg["id"], {
         "systems": [
             {"entry_id": entry.entry_id, "title": entry.title, "model": _model(entry)}

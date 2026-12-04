@@ -20,7 +20,7 @@ def discover_areas(hass):
         ):
             continue
         device = devices.async_get(entity.device_id) if entity.device_id else None
-        area_id = entity.area_id or (device.area_id if device else None)
+        area_id = entity.area_id or (getattr(device, "area_id", None) if device else None)
         source = {
             "entity_id": entity.entity_id,
             "name": entity.name or entity.original_name or entity.entity_id,
@@ -71,18 +71,38 @@ def discover_zone_devices(hass, area_ids):
 
 def discover_entities(hass):
     """Return entity metadata for selection and display without fetching measurements."""
+    devices = device_registry.async_get(hass)
     result = []
     for entity in entity_registry.async_get(hass).entities.values():
         state = hass.states.get(entity.entity_id)
+        device = devices.async_get(entity.device_id) if entity.device_id else None
+        domain = entity.domain
         result.append({
             "entity_id": entity.entity_id,
             "name": entity.name or entity.original_name or entity.entity_id,
             "device_id": entity.device_id,
+            "area_id": entity.area_id or (getattr(device, "area_id", None) if device else None),
             "platform": entity.platform,
             "domain": entity.domain,
             "device_class": (
                 state.attributes.get("device_class") if state else
                 getattr(entity, "device_class", None) or getattr(entity, "original_device_class", None)
+            ),
+            "has_current_temperature": bool(
+                state and domain == "climate"
+                and state.attributes.get("current_temperature") is not None
+            ),
+            "has_current_humidity": bool(
+                state and domain == "climate"
+                and state.attributes.get("current_humidity") is not None
+            ),
+            "has_weather_temperature": bool(
+                state and domain == "weather"
+                and state.attributes.get("temperature") is not None
+            ),
+            "has_weather_humidity": bool(
+                state and domain == "weather"
+                and state.attributes.get("humidity") is not None
             ),
             "unique_id": getattr(entity, "unique_id", None) or "",
             "disabled": entity.disabled_by is not None,
@@ -91,13 +111,31 @@ def discover_entities(hass):
     for state in hass.states.async_all():
         if state.entity_id in known:
             continue
+        domain = state.entity_id.split(".", 1)[0]
         result.append({
             "entity_id": state.entity_id,
             "name": state.name,
             "device_id": None,
+            "area_id": None,
             "platform": "",
-            "domain": state.entity_id.split(".", 1)[0],
+            "domain": domain,
             "device_class": state.attributes.get("device_class"),
+            "has_current_temperature": bool(
+                domain == "climate"
+                and state.attributes.get("current_temperature") is not None
+            ),
+            "has_current_humidity": bool(
+                domain == "climate"
+                and state.attributes.get("current_humidity") is not None
+            ),
+            "has_weather_temperature": bool(
+                domain == "weather"
+                and state.attributes.get("temperature") is not None
+            ),
+            "has_weather_humidity": bool(
+                domain == "weather"
+                and state.attributes.get("humidity") is not None
+            ),
             "unique_id": "",
             "disabled": False,
         })
