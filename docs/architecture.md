@@ -1,6 +1,53 @@
 # Architecture (draft)
 
-## Overview
+## Status and installation model
+
+**Implemented:** a configuration flow and options flow record one physical system per Better Heating config entry. On confirmation, the integration creates virtual installation, generator, circuit and zone devices and stores their relationships in the config entry. The sidebar displays the saved model and flags missing references. Multiple systems can be configured.
+
+The implemented model is:
+
+```text
+Better Heating config entry = one physical heating system
+|
+|-- 1..n Generator devices
+|       |-- central: supplies one or more heating circuits
+|       `-- decentral: supplies one or more zones directly
+|           (a generator may support both connections)
+|
+|-- 1..n Heating circuit devices
+|       `-- supply one or more heating zones
+|
+`-- 1..n Heating zone devices
+        |-- may be supplied by multiple circuits
+        |-- may also be supplied directly by decentral generators
+        `-- may refer to multiple Home Assistant areas and source entities
+```
+
+Generators, circuits and zones belong directly to their config entry; the supply relationships are separate from device ownership. A zone is a heating grouping, not necessarily a single room: for example, an open-plan zone can span several areas and be supplied by both radiators and underfloor heating on different circuits. Zones are not shared across Better Heating config entries in the initial model.
+
+The onboarding requires at least one generator, one circuit and one zone. Each circuit belongs to exactly one central generator and supplies at least one zone; every central generator supplies a circuit and every decentral generator directly supplies a zone. A decentral generator can supply a zone directly without a fictitious circuit. **Planned later:** support for purely decentral systems with no circuit, and consideration of multiple generators supplying one circuit. Do not infer hydraulic topology from discovery.
+
+```text
+Existing Home Assistant sources                 Implemented onboarding
+
+BSB-LAN config entry / controller -------> generator candidate
+  `-- detected heating circuit device ---> circuit candidate
+
+Areas -----------------------------------> zone candidates
+  `-- Better Thermostat climate entities
+  `-- Thermal Comfort entities
+
+User reviews and edits candidates and relationships
+  -> confirms a complete system
+  -> creates config entry and virtual devices
+  -> can later revise names, sources and relationships
+```
+
+BSB-LAN is an interface/controller, not automatically a physical generator. Detection only proposes candidates; the user confirms the generator and all supply relationships. Missing registry references remain visible and correctable rather than being silently replaced. Discovery does not currently determine whether a registered source is operational. Home Assistant's device hierarchy is not a representation of all many-to-many supply relationships, so those relationships are persisted in Better Heating's own model. Existing integrations remain the owners of their devices and entities.
+
+This onboarding records structure and source references only. Heating analysis, demand calculation and control are future work. Existing scaffold entries can be completed through their options flow; a saved prototype area selection is offered for the first zone.
+
+## Future processing overview
 
 ```
 Room sources            Core                         Generator adapters
@@ -19,7 +66,7 @@ HA areas / context      Baselines / estimates
 ## Layers
 
 1. **Sources** - read-only inputs: room `climate` entities, optional Better Thermostat attributes and sensors, outdoor temperature, weather forecast, optional diagnostics sources (e.g. Thermal Comfort), energy and cost sources, and Home Assistant's available spatial context.
-2. **Installation model** - generators, circuits, rooms, mappings and their properties.
+2. **Installation model** - generators, circuits, heating zones, mappings and their properties.
 3. **Core** - demand aggregation per circuit, cycle detection, indicator computation, consumption analysis, learning.
 4. **Strategies** - pluggable modules that turn core state into proposed actions (e.g. circuit setpoint, mode).
 5. **Safety layer** - validates every proposed action: limits, rate limiting, overrides, fallback to the native controller.
@@ -64,6 +111,8 @@ Better Heating coordinates existing capabilities rather than replacing them:
 These are capabilities, not mandatory dependencies. Energy data may come from selected entities or statistics; the supported interfaces and availability of historical cost data require investigation. Do not assume the dashboard exposes a dedicated API or writes data for us.
 
 Home Assistant areas can help discover and present rooms, but a physical area is not necessarily a heating circuit. Circuit mappings remain explicit and user-correctable. The proposed nested physical-space model is not a dependency; use the supported model available in the user's Home Assistant version.
+
+Onboarding lists Home Assistant areas and marks those containing Better Thermostat climate entities or Thermal Comfort entities as suggestions. An entity's area takes precedence over its device's area; entities without a recognized area are identified separately. Users explicitly choose areas and source entities for each zone.
 
 ## Consumption and savings
 

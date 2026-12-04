@@ -1,6 +1,6 @@
 # Better Heating
 
-> **Status: early scaffold.** The integration can be installed and added to Home Assistant, but does not yet monitor or control heating.
+> **Status: early onboarding.** The integration records the structure of heating systems but does not yet monitor or control heating.
 
 Better Heating is a Home Assistant integration intended to do for the **heat generator** what [Better Thermostat](https://github.com/KartoffelToby/better_thermostat) does for the room: coordinate room demand with the boiler or heat pump, observe its behaviour, and over time help optimise it.
 
@@ -45,6 +45,12 @@ After installation and restart, you can also use this button to start setup:
 
 [![Add Better Heating to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=better_heating)
 
-Setup creates one virtual Better Heating installation in the device registry. The sidebar is a placeholder; no heating data is read and no controls or entities are created. Removing the integration removes the sidebar entry. Only one installation can be configured at this stage.
+The setup flow describes one physical system: add generators, heating circuits and heating zones, then review and confirm the configuration. Each circuit has a central generator and each zone can be supplied by multiple circuits and/or directly by decentral generators. A generator can be central, decentral or both. The initial system requires at least one generator, circuit and zone.
+
+Available BSB-LAN controllers and circuits are offered as sources; controllers are not assumed to be physical generators. Home Assistant areas with Better Thermostat climate entities or Thermal Comfort entities are marked as suggestions, and source entities without a recognized area are listed separately. Entity area assignments take precedence over device areas. Disabled entities are identified. You confirm all relationships; no heating topology is inferred automatically.
+
+Confirmation creates the config entry and virtual installation, generator, circuit and zone devices. Add another system through **Add integration**; use **Configure** on a Better Heating entry to revise its model. The sidebar displays saved systems and flags missing sources. An older scaffold entry can be completed using **Configure**; any area selection saved by the earlier prototype is offered when adding its first zone.
+
+The local model stores structure and source references only. No heating measurements are analysed and no heating controls or heating entities are created. See the [installation model](docs/architecture.md#status-and-installation-model) for implemented and planned scope.
 
 Alternatively, copy `custom_components/better_heating` into your Home Assistant configuration's `custom_components` directory and restart Home Assistant.

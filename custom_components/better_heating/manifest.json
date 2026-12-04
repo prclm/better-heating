@@ -3,12 +3,12 @@
   "name": "Better Heating",
   "codeowners": ["@prclm"],
   "config_flow": true,
-  "dependencies": ["http", "panel_custom"],
+  "dependencies": ["http", "panel_custom", "websocket_api"],
   "documentation": "https://github.com/prclm/better-heating",
   "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/prclm/better-heating/issues",
   "requirements": [],
-  "single_config_entry": true,
+  "single_config_entry": false,
   "version": "0.1.0"
 }

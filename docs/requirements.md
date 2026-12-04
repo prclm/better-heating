@@ -10,7 +10,7 @@ Status: draft. IDs are stable so they can be referenced from issues.
 - **F-3** The generator type (gas, heat pump, other) and its control principle (flow- or return-based) can be configured, because strategies depend on it.
 
 ### Rooms and demand
-- **F-4** Rooms are `climate` entities and can be mapped to one or more circuits.
+- **F-4** Heating zones can reference areas and room `climate` entities and can be mapped to one or more circuits.
 - **F-5** Standard Home Assistant `climate` entities are supported; Better Thermostat is optional and adds richer signals.
 - **F-6** Per circuit, aggregated demand is derived from the mapped rooms, with the reasons visible.
 - **F-7** Window blocks, degraded sensors and unavailable or stale data are handled explicitly; uncertain demand must not silently be treated as zero.
@@ -55,6 +55,9 @@ Status: draft. IDs are stable so they can be referenced from issues.
 - **F-34** Allow users to opt in to notifications about available ventilation recommendations using Home Assistant notification facilities. Avoid repeated notifications for unchanged advice, and allow users to configure or disable them.
 - **F-35** Where available, correlate optional window-contact states, including those exposed by Better Thermostat, with ventilation recommendations. An open window is an observation, not proof of effective ventilation.
 - **F-36** Explore room temperature drops and outdoor temperature as supporting evidence when contacts are unavailable or incomplete. Label any inferred ventilation as uncertain and show missing, stale or insufficient data explicitly; never assume a recommendation was followed.
+- **F-37** Onboarding lists Home Assistant areas, suggests areas with Better Thermostat or Thermal Comfort entities, and lets an administrator confirm and revise the selection. Show entities without a recognized area separately.
+- **F-38** Onboarding proposes available BSB-LAN controllers and heating circuits, allows user-confirmed generators, circuits and zones with explicit relationships, and creates a separate config entry and virtual devices for each confirmed system.
+- **F-39** A system can contain multiple generators. Central generators supply circuits; decentral generators can supply zones directly. A zone can be supplied by multiple circuits. The initial completed system contains at least one generator, circuit and zone; a purely decentral system without circuits is future work.
 
 Heating-system optimisation remains the priority. Better Thermostat's air-conditioning support may inform future cooling coordination, but cooling control and optimisation are outside the initial scope.
 

@@ -2,12 +2,104 @@
   "config": {
     "step": {
       "user": {
-        "title": "Set up Better Heating",
-        "description": "Create a local Better Heating installation. This early version does not monitor or control your heating."
+        "title": "Name your heating system",
+        "description": "Describe one physical heating system. No heating control or analysis is performed.",
+        "data": {"name": "System name"}
+      },
+      "system": {
+        "title": "Name your heating system",
+        "data": {"name": "System name"}
+      },
+      "menu": {
+        "title": "Configure your heating system",
+        "description": "**{system}**\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
+        "data": {"action": "Next step"}
+      },
+      "choose": {
+        "title": "Add or edit",
+        "description": "Select an existing item or add a new one in {category}.",
+        "data": {"item": "Item"}
+      },
+      "generator": {
+        "title": "Heat generator",
+        "description": "BSB-LAN controllers are suggested as sources, not assumed to be the physical generator. Choose the supply type and confirm the source.",
+        "data": {"name": "Name", "kind": "Supply type", "source": "BSB-LAN controller", "delete": "Delete this generator"}
+      },
+      "circuit": {
+        "title": "Heating circuit",
+        "description": "Choose its central generator and, if available, the corresponding BSB-LAN circuit.",
+        "data": {"name": "Name", "generator_id": "Generator", "source": "BSB-LAN circuit", "delete": "Delete this circuit"}
+      },
+      "zone": {
+        "title": "Heating zone",
+        "description": "Select areas and sources belonging to this zone. Areas with supported sources are marked as suggestions; unassigned sources are also listed. Select all circuits and decentral generators that supply the zone.",
+        "data": {"name": "Name", "area_ids": "Home Assistant areas", "source_entity_ids": "Better Thermostat and Thermal Comfort entities", "circuit_ids": "Heating circuits", "generator_ids": "Decentral generators", "delete": "Delete this zone"}
+      },
+      "confirm": {
+        "title": "Review your heating system",
+        "description": "{summary}\n\nConfirm to save the system and create its virtual devices. No heating controls are changed.",
+        "data": {"confirm": "Confirm and save"}
       }
     },
-    "abort": {
-      "single_instance_allowed": "Better Heating is already configured."
+    "error": {
+      "name_required": "Enter a name.",
+      "incomplete": "Add at least one generator, heating circuit and heating zone.",
+      "invalid_model": "The system has invalid or duplicate items.",
+      "invalid_relationship": "Check the generator, circuit and zone assignments.",
+      "unassigned_circuit": "Every heating circuit must supply at least one zone.",
+      "unassigned_generator": "Every central generator must supply a circuit and every decentral generator must supply a zone.",
+      "central_required": "Add a central generator before adding a heating circuit."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure your heating system",
+        "description": "**{system}**\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}",
+        "data": {"action": "Next step"}
+      },
+      "system": {
+        "title": "Name your heating system",
+        "data": {"name": "System name"}
+      },
+      "menu": {
+        "title": "Configure your heating system",
+        "description": "**{system}**\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
+        "data": {"action": "Next step"}
+      },
+      "choose": {
+        "title": "Add or edit",
+        "description": "Select an existing item or add a new one in {category}.",
+        "data": {"item": "Item"}
+      },
+      "generator": {
+        "title": "Heat generator",
+        "description": "BSB-LAN controllers are suggested as sources, not assumed to be the physical generator.",
+        "data": {"name": "Name", "kind": "Supply type", "source": "BSB-LAN controller", "delete": "Delete this generator"}
+      },
+      "circuit": {
+        "title": "Heating circuit",
+        "data": {"name": "Name", "generator_id": "Generator", "source": "BSB-LAN circuit", "delete": "Delete this circuit"}
+      },
+      "zone": {
+        "title": "Heating zone",
+        "description": "Areas with supported sources are marked as suggestions. Unassigned sources are also listed.",
+        "data": {"name": "Name", "area_ids": "Home Assistant areas", "source_entity_ids": "Better Thermostat and Thermal Comfort entities", "circuit_ids": "Heating circuits", "generator_ids": "Decentral generators", "delete": "Delete this zone"}
+      },
+      "confirm": {
+        "title": "Review your heating system",
+        "description": "{summary}\n\nConfirm to save your changes.",
+        "data": {"confirm": "Confirm and save"}
+      }
+    },
+    "error": {
+      "name_required": "Enter a name.",
+      "incomplete": "Add at least one generator, heating circuit and heating zone.",
+      "invalid_model": "The system has invalid or duplicate items.",
+      "invalid_relationship": "Check the generator, circuit and zone assignments.",
+      "unassigned_circuit": "Every heating circuit must supply at least one zone.",
+      "unassigned_generator": "Every central generator must supply a circuit and every decentral generator must supply a zone.",
+      "central_required": "Add a central generator before adding a heating circuit."
     }
   }
 }
