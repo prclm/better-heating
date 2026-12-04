@@ -9,6 +9,9 @@ The implemented model is:
 ```text
 Better Heating config entry = one physical heating system
 |
+|-- optional system-wide outdoor temperature and humidity sources
+|       `-- weather entities or standalone sensors
+|
 |-- 0..n Generator devices
 |       |-- central: can supply heating circuits
 |       `-- decentral: can supply zones directly
@@ -45,7 +48,7 @@ User reviews and edits candidates and relationships
 
 BSB-LAN is an interface/controller, not automatically a physical generator. Detection only proposes candidates; the user confirms the generator and all supply relationships. Missing registry references remain visible and correctable rather than being silently replaced. Discovery does not currently determine whether a registered source is operational. Home Assistant's device hierarchy is not a representation of all many-to-many supply relationships, so those relationships are persisted in Better Heating's own model. Existing integrations remain the owners of their devices and entities.
 
-Onboarding records structure and source references; the sidebar displays current Home Assistant states from linked sources, including climate attributes where available. It does not derive heating demand, analyse history or control heating. Existing scaffold entries can be completed through their options flow; a saved prototype area selection is offered for the first zone.
+Onboarding records structure and source references, including optional system-wide current outdoor temperature and humidity entities. It suggests identifiable BSB-LAN outdoor temperature sensors and also accepts weather entities with current values or standalone sensors. The sidebar displays current Home Assistant states from linked sources, including climate and weather attributes where available. Forecasts and derived estimates are not used; forecast support is a future input to investigate. It does not derive heating demand, analyse history or control heating. Existing scaffold entries can be completed through their options flow; a saved prototype area selection is offered for the first zone.
 
 ## Future processing overview
 
@@ -53,6 +56,7 @@ Onboarding records structure and source references; the sidebar displays current
 Room sources            Core                         Generator adapters
 (HA climate, BT)  -->   Installation model   -->     Generic entity adapter
 Weather / sensors       Demand aggregation           BSB-LAN adapter
+Weather forecast*       Cycle detection              (future adapters)
 Diagnostics sources     Cycle detection              (future adapters)
 Energy / cost data      Consumption analysis
 HA areas / context      Baselines / estimates
@@ -62,10 +66,11 @@ HA areas / context      Baselines / estimates
 
                   Frontend: dashboard strategy + sidebar panel
 ```
+*Forecast inputs are documented for future support, but not currently retrieved.
 
 ## Layers
 
-1. **Sources** - read-only inputs: room `climate` entities, optional Better Thermostat attributes and sensors, outdoor temperature, weather forecast, optional diagnostics sources (e.g. Thermal Comfort), energy and cost sources, and Home Assistant's available spatial context.
+1. **Sources** - read-only inputs: room `climate` entities, optional Better Thermostat attributes and sensors, current outdoor temperature and humidity, optional diagnostics sources (e.g. Thermal Comfort), energy and cost sources, and Home Assistant's available spatial context. Weather forecasts are future inputs only.
 2. **Installation model** - generators, circuits, heating zones, mappings and their properties.
 3. **Core** - demand aggregation per circuit, cycle detection, indicator computation, consumption analysis, learning.
 4. **Strategies** - pluggable modules that turn core state into proposed actions (e.g. circuit setpoint, mode).
@@ -112,7 +117,9 @@ These are capabilities, not mandatory dependencies. Energy data may come from se
 
 Home Assistant areas can help discover and present rooms, but a physical area is not necessarily a heating circuit. Circuit mappings remain explicit and user-correctable. The proposed nested physical-space model is not a dependency; use the supported model available in the user's Home Assistant version.
 
-Onboarding marks areas containing Better Thermostat climate entities or Thermal Comfort entities with the integration names. An entity's area takes precedence over its device's area. Users choose supported devices found in those areas, followed by separate optional entities for thermostat, room temperature, humidity and dew point. Matching entities from linked devices are ranked first; all registered and available entities remain selectable, including unassigned sources. Earlier zone source selections are retained and can be removed.
+Onboarding marks areas containing Better Thermostat climate entities or Thermal Comfort entities with the integration names. An entity's area takes precedence over its device's area. Users choose supported devices found in those areas, then separate optional searchable, multi-select entity pickers for climate thermostats, temperature sensors, humidity sensors and Thermal Comfort dew-point sensors. Room-temperature pickers also accept climate entities exposing `current_temperature`; humidity pickers accept climate entities exposing `current_humidity`, including Better Thermostat. Pickers are restricted to entities in the selected areas and matching domains/device classes or climate attributes. Matching entities from linked devices are preselected as suggestions. Earlier source references are retained for review and can be removed. System-wide outdoor temperature and humidity use separate optional pickers that accept weather entities exposing the corresponding current attribute or standalone temperature/humidity sensors; an identifiable BSB-LAN outdoor temperature sensor is suggested.
+
+The sidebar renders each system as a card, with generator, heating-circuit and heating-zone cards inside it. Source entities appear in nested cards grouped by their owning integration (BSB-LAN, Better Thermostat, Thermal Comfort, or another integration). It polls Home Assistant every five seconds, displays the last successful update time, and surfaces unavailable readings, missing references and unlinked components. This is read-only presentation, not analysis or control.
 
 ## Consumption and savings
 

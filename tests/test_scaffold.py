@@ -120,6 +120,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             ),
             "homeassistant.helpers.storage": SimpleNamespace(Store=FakeStore),
             "homeassistant.helpers.selector": SimpleNamespace(
+                EntitySelector=lambda config: {"type": "entity", **config},
                 SelectSelector=lambda config: config, SelectSelectorConfig=dict
             ),
             "homeassistant.loader": SimpleNamespace(
@@ -288,26 +289,126 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             )
         self.entities.update({
             "climate.bed": entity("climate.bed", "better_thermostat", "climate", "bt", None, "bt"),
-            "sensor.dew": entity("sensor.dew", "thermal_comfort", "sensor", "tc", None, "tcdew_point", "temperature"),
-            "sensor.outside": entity("sensor.outside", "other", "sensor", None, None, "outside", "temperature"),
+            "sensor.room_temp": entity("sensor.room_temp", "other", "sensor", "bt", None, "temp", "temperature"),
+            "sensor.room_humidity": entity("sensor.room_humidity", "other", "sensor", "bt", None, "humidity", "humidity"),
+            "sensor.dew": entity("sensor.dew", "thermal_comfort", "sensor", "tc", "bedroom", "tcdew_point", "temperature"),
+            "sensor.dew_living": entity("sensor.dew_living", "thermal_comfort", "sensor", "tc", None, "tc2dew_point", "temperature"),
+            "sensor.manual": entity("sensor.manual", "other", "sensor", None, "bedroom", "manual", "temperature"),
+            "sensor.outside": entity("sensor.outside", "other", "sensor", None, "living", "outside", "temperature"),
         })
+        climate_state = SimpleNamespace(attributes={
+            "current_temperature": 20.5, "current_humidity": 45,
+        })
+        self.hass.states.get = lambda entity_id: (
+            climate_state if entity_id == "climate.bed" else None
+        )
+        discovered_areas, _ = self.integration.discover_areas(self.hass)
+        self.assertEqual(
+            {area["id"]: [source["entity_id"] for source in area["sources"]] for area in discovered_areas},
+            {
+                "bedroom": ["climate.bed", "sensor.dew"],
+                "living": ["sensor.dew_living"],
+            },
+        )
         flow = self.flow_module.BetterHeatingConfigFlow()
         flow.hass = self.hass
         await flow.async_step_user({"name": "House"})
         await flow.async_step_menu({"action": "zones"})
         zone_form = await flow.async_step_choose({"item": "__new__"})
         labels = [option["label"] for option in zone_form["data_schema"]["area_ids"]["options"]]
-        self.assertIn("Bedroom — Better Thermostat found", labels)
+        self.assertIn("Bedroom — Better Thermostat, Thermal Comfort found", labels)
         self.assertIn("Living — Thermal Comfort found", labels)
         devices = await flow.async_step_zone({"name": "Bedroom", "area_ids": ["bedroom"]})
-        self.assertEqual([option["value"] for option in devices["data_schema"]["device_ids"]["options"]], ["bt"])
+        self.assertEqual(
+            {option["value"] for option in devices["data_schema"]["device_ids"]["options"]},
+            {"bt", "tc"},
+        )
         entities = await flow.async_step_zone_devices({"device_ids": ["bt"]})
-        thermostat = entities["data_schema"]["thermostat"]["options"]
-        self.assertEqual(thermostat[1]["value"], "climate.bed")
-        self.assertIn("suggested", thermostat[1]["label"])
-        self.assertIn("sensor.outside", [item["value"] for item in entities["data_schema"]["room_temperature"]["options"]])
-        await flow.async_step_zone_entities({"room_temperature": "sensor.outside"})
-        self.assertEqual(flow.model["zones"][0]["entities"], {"room_temperature": "sensor.outside"})
+        thermostat = entities["data_schema"]["thermostat"]
+        self.assertEqual(thermostat["type"], "entity")
+        self.assertTrue(thermostat["multiple"])
+        self.assertIn("climate.bed", thermostat["include_entities"])
+        self.assertEqual(thermostat["filter"], [{"domain": "climate"}])
+        room_temperature = entities["data_schema"]["room_temperature"]
+        self.assertEqual(room_temperature["filter"], [
+            {"domain": "sensor", "device_class": "temperature"},
+            {"domain": "climate"},
+        ])
+        self.assertEqual(room_temperature["include_entities"], ["climate.bed", "sensor.manual", "sensor.room_temp"])
+        self.assertEqual(entities["data_schema"]["humidity"]["filter"], [
+            {"domain": "sensor", "device_class": "humidity"},
+            {"domain": "climate"},
+        ])
+        self.assertEqual(entities["data_schema"]["humidity"]["include_entities"], ["climate.bed", "sensor.room_humidity"])
+        self.assertEqual(entities["data_schema"]["dew_point"]["include_entities"], ["sensor.dew"])
+        await flow.async_step_zone_entities({
+            "thermostat": ["climate.bed"],
+            "room_temperature": ["sensor.room_temp", "sensor.manual"],
+            "humidity": ["sensor.room_humidity"],
+            "dew_point": ["sensor.dew"],
+        })
+        self.assertEqual(flow.model["zones"][0]["entities"]["room_temperature"], ["sensor.room_temp", "sensor.manual"])
+
+    async def test_outdoor_sources_include_weather_and_suggest_bsblan_temperature(self):
+        state = SimpleNamespace(attributes={"temperature": 7.5, "humidity": 82})
+        self.hass.states.get = lambda entity_id: state if entity_id == "weather.home" else None
+
+        def entity(entity_id, platform, domain, device_class=None, unique_id=""):
+            return SimpleNamespace(
+                entity_id=entity_id, platform=platform, domain=domain, area_id=None,
+                device_id=None, name=entity_id, original_name=None, disabled_by=None,
+                unique_id=unique_id, device_class=device_class,
+            )
+
+        self.entities.update({
+            "bsblan": entity(
+                "sensor.boiler_outdoor_temperature", "bsblan", "sensor",
+                "temperature", "outdoor_temperature",
+            ),
+            "weather": entity("weather.home", "met", "weather"),
+            "humidity": entity("sensor.outdoor_humidity", "other", "sensor", "humidity"),
+            "indoor": entity("sensor.indoor_temperature", "other", "sensor", "temperature"),
+        })
+        discovered = {item["entity_id"]: item for item in self.integration.discover_entities(self.hass)}
+        self.assertTrue(discovered["weather.home"]["has_weather_temperature"])
+        self.assertTrue(discovered["weather.home"]["has_weather_humidity"])
+
+        flow = self.flow_module.BetterHeatingConfigFlow()
+        flow.hass = self.hass
+        await flow.async_step_user({"name": "House"})
+        form = await flow.async_step_menu({"action": "outdoor"})
+        self.assertEqual(form["step_id"], "outdoor")
+        temperature = form["data_schema"]["temperature"]
+        humidity = form["data_schema"]["humidity"]
+        self.assertEqual(temperature["filter"], [
+            {"domain": "sensor", "device_class": "temperature"},
+            {"domain": "weather"},
+        ])
+        self.assertEqual(
+            set(temperature["include_entities"]),
+            {
+                "sensor.boiler_outdoor_temperature",
+                "sensor.indoor_temperature",
+                "weather.home",
+            },
+        )
+        self.assertEqual(set(humidity["include_entities"]), {
+            "sensor.outdoor_humidity", "weather.home",
+        })
+        bsblan_sensor = discovered["sensor.boiler_outdoor_temperature"]
+        self.assertTrue(self.flow_module._is_outdoor_bsblan_sensor(bsblan_sensor))
+        await flow.async_step_outdoor({
+            "temperature": ["sensor.boiler_outdoor_temperature", "weather.home"],
+            "humidity": ["weather.home"],
+        })
+        self.assertEqual(flow.model["outdoor"], {
+            "temperature": ["sensor.boiler_outdoor_temperature", "weather.home"],
+            "humidity": ["weather.home"],
+        })
+        self.assertIn(
+            "Outdoor conditions: temperature: sensor.boiler_outdoor_temperature, weather.home",
+            flow._summary(),
+        )
 
     async def test_old_zone_sources_are_preserved(self):
         old = {
@@ -335,6 +436,10 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
     async def test_dashboard_returns_only_entities_from_linked_devices_and_selected_sources(self):
         model = {
             "name": "House",
+            "outdoor": {
+                "temperature": ["sensor.outside"],
+                "humidity": ["weather.outside"],
+            },
             "generators": [{"id": "g", "name": "Boiler", "kind": "central", "source": "bsb"}],
             "circuits": [],
             "zones": [{"id": "z", "name": "Zone", "area_ids": [], "circuit_ids": [],
@@ -345,6 +450,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         for entity_id, device_id in [
             ("sensor.outside", "bsb"), ("climate.room", "bt"),
             ("sensor.manual", None), ("sensor.unrelated", "other"),
+            ("weather.outside", None),
         ]:
             self.entities[entity_id] = SimpleNamespace(
                 entity_id=entity_id, device_id=device_id,
@@ -357,7 +463,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         payload = connection.send_result.call_args.args[1]
         self.assertEqual(
             {entity["entity_id"] for entity in payload["entities"]},
-            {"sensor.outside", "climate.room", "sensor.manual"},
+            {"sensor.outside", "weather.outside", "climate.room", "sensor.manual"},
         )
         self.assertEqual(payload["zone_devices"], [{"id": "bt", "name": "Room"}])
 

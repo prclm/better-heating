@@ -6,7 +6,11 @@ from uuid import uuid4
 import voluptuous as vol
 
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
-from homeassistant.helpers.selector import SelectSelector, SelectSelectorConfig
+from homeassistant.helpers.selector import (
+    EntitySelector,
+    SelectSelector,
+    SelectSelectorConfig,
+)
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
@@ -30,6 +34,28 @@ def _with_missing(options, selected):
     return options + [_option(value, f"{value} (no longer available)") for value in selected if value not in known]
 
 
+def _entity_values(value):
+    """Normalize entity selector values from old single-select configurations."""
+    if not value:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _display_entity_values(value):
+    """Format one or more entity IDs for the confirmation summary."""
+    return ", ".join(_entity_values(value))
+
+
+def _is_outdoor_bsblan_sensor(entity):
+    """Recognize BSB-LAN temperature sensors that identify themselves as outdoors."""
+    identity = " ".join(
+        (entity["name"], entity["entity_id"], entity["unique_id"])
+    ).casefold()
+    return entity["platform"] == "bsblan" and any(
+        marker in identity for marker in ("outdoor", "outside", "außen", "aussen", "ambient")
+    )
+
+
 def validate_model(model):
     """Validate the complete topology without relying on UI input."""
     if not model["name"].strip():
@@ -49,8 +75,10 @@ class SystemFlow:
 
     def _initialize(self, model=None):
         self.model = deepcopy(model) if model else {
-            "name": "", "generators": [], "circuits": [], "zones": []
+            "name": "", "generators": [], "circuits": [], "zones": [],
+            "outdoor": {"temperature": [], "humidity": []},
         }
+        self.model.setdefault("outdoor", {"temperature": [], "humidity": []})
         self.current = None
         self.legacy_area_ids = []
 
@@ -83,12 +111,15 @@ class SystemFlow:
             elif action in ("generators", "circuits", "zones"):
                 self.category = action
                 return await self.async_step_choose()
+            elif action == "outdoor":
+                return await self.async_step_outdoor()
         return self.async_show_form(
             step_id="menu",
             data_schema=vol.Schema({vol.Required("action"): _select([
                 _option("generators", "Add or edit generators"),
                 _option("circuits", "Add or edit heating circuits"),
                 _option("zones", "Add or edit heating zones"),
+                _option("outdoor", "Configure outdoor conditions"),
                 _option("name", "Change system name"),
                 _option("finish", "Review and save"),
             ])}),
@@ -97,6 +128,10 @@ class SystemFlow:
                 "generators": ", ".join(item["name"] for item in self.model["generators"]) or "—",
                 "circuits": ", ".join(item["name"] for item in self.model["circuits"]) or "—",
                 "zones": ", ".join(item["name"] for item in self.model["zones"]) or "—",
+                "outdoor": ", ".join(
+                    f'{purpose}: {", ".join(_entity_values(value))}'
+                    for purpose, value in self.model.get("outdoor", {}).items() if value
+                ) or "not configured",
             },
             errors=errors or {},
         )
@@ -151,6 +186,64 @@ class SystemFlow:
             schema[vol.Optional("delete", default=False)] = bool
         return self.async_show_form(step_id="generator", data_schema=vol.Schema(schema),
                                     errors={"base": "name_required"} if user_input is not None else {})
+
+    async def async_step_outdoor(self, user_input=None):
+        """Select system-wide outdoor temperature and humidity sources."""
+        purposes = ("temperature", "humidity")
+        if user_input is not None:
+            self.model["outdoor"] = {
+                purpose: _entity_values(user_input.get(purpose))
+                for purpose in purposes
+            }
+            return await self.async_step_menu()
+
+        discovered = discover_entities(self.hass)
+        purpose_config = {
+            "temperature": [
+                {"domain": "sensor", "device_class": "temperature"},
+                {"domain": "weather"},
+            ],
+            "humidity": [
+                {"domain": "sensor", "device_class": "humidity"},
+                {"domain": "weather"},
+            ],
+        }
+        schema = {}
+        for purpose in purposes:
+            if purpose == "temperature":
+                matches = lambda entity: (
+                    entity["domain"] == "sensor" and entity["device_class"] == "temperature"
+                ) or (
+                    entity["domain"] == "weather" and entity["has_weather_temperature"]
+                )
+            else:
+                matches = lambda entity: (
+                    entity["domain"] == "sensor" and entity["device_class"] == "humidity"
+                ) or (
+                    entity["domain"] == "weather" and entity["has_weather_humidity"]
+                )
+            candidates = [entity for entity in discovered if matches(entity)]
+            candidates.sort(key=lambda entity: (
+                not _is_outdoor_bsblan_sensor(entity),
+                entity["name"].casefold(),
+            ))
+            suggestions = [
+                entity["entity_id"] for entity in candidates
+                if purpose == "temperature" and _is_outdoor_bsblan_sensor(entity)
+            ]
+            selected = _entity_values(self.model["outdoor"].get(purpose))
+            if not selected:
+                selected = suggestions
+            include_entities = sorted({
+                entity["entity_id"] for entity in candidates
+            } | set(selected))
+            schema[vol.Optional(purpose, default=selected)] = EntitySelector({
+                "multiple": True,
+                "reorder": True,
+                "include_entities": include_entities,
+                "filter": purpose_config[purpose],
+            })
+        return self.async_show_form(step_id="outdoor", data_schema=vol.Schema(schema))
 
     async def async_step_circuit(self, user_input=None):
         current = self.current or {}
@@ -248,42 +341,85 @@ class SystemFlow:
         purposes = ("thermostat", "room_temperature", "humidity", "dew_point")
         if user_input is not None:
             self.zone_draft["entities"] = {
-                purpose: user_input[purpose] for purpose in purposes if user_input.get(purpose)
+                purpose: _entity_values(user_input.get(purpose))
+                for purpose in purposes
             }
             if "legacy_sources" in user_input:
                 self.zone_draft["source_entity_ids"] = user_input["legacy_sources"]
             self._save_item(self.zone_draft)
             return await self.async_step_menu()
-        available = discover_entities(self.hass)
+        area_ids = set(self.zone_draft["area_ids"])
+        available = [
+            entity for entity in discover_entities(self.hass)
+            if entity["area_id"] in area_ids
+        ]
         selected_devices = set(self.zone_draft["device_ids"])
+        purpose_config = {
+            "thermostat": [{"domain": "climate"}],
+            "room_temperature": [
+                {"domain": "sensor", "device_class": "temperature"},
+                {"domain": "climate"},
+            ],
+            "humidity": [
+                {"domain": "sensor", "device_class": "humidity"},
+                {"domain": "climate"},
+            ],
+            "dew_point": [{"domain": "sensor", "device_class": "temperature"}],
+        }
         schema = {}
         for purpose in purposes:
-            def rank(entity):
-                matched = (
-                    (purpose == "thermostat" and entity["domain"] == "climate")
-                    or (purpose == "room_temperature" and (
-                        entity["domain"] == "climate" or
-                        (entity["device_class"] == "temperature" and entity["platform"] != "thermal_comfort")
-                    ))
-                    or (purpose == "humidity" and (
-                        entity["domain"] == "climate" or entity["device_class"] == "humidity"
-                    ))
-                    or (purpose == "dew_point" and entity["platform"] == "thermal_comfort"
-                        and entity["unique_id"].lower().endswith("dew_point"))
+            def matches(entity):
+                if purpose == "thermostat":
+                    return entity["domain"] == "climate"
+                if purpose == "room_temperature":
+                    return (
+                        entity["domain"] == "sensor"
+                        and entity["device_class"] == "temperature"
+                        and not (
+                            entity["platform"] == "thermal_comfort"
+                            and entity["unique_id"].lower().endswith("dew_point")
+                        )
+                    ) or (
+                        entity["domain"] == "climate"
+                        and entity["has_current_temperature"]
+                    )
+                if purpose == "humidity":
+                    return (
+                        entity["domain"] == "sensor"
+                        and entity["device_class"] == "humidity"
+                    ) or (
+                        entity["domain"] == "climate"
+                        and entity["has_current_humidity"]
+                    )
+                return (
+                    entity["domain"] == "sensor"
+                    and entity["device_class"] == "temperature"
+                    and entity["platform"] == "thermal_comfort"
+                    and entity["unique_id"].lower().endswith("dew_point")
                 )
-                return (not (entity["device_id"] in selected_devices and matched), entity["name"].casefold())
-            options = []
-            for entity in sorted(available, key=rank):
-                suggested = not rank(entity)[0]
-                options.append(_option(
-                    entity["entity_id"],
-                    f'{entity["name"]} ({entity["entity_id"]})'
-                    f'{" — suggested" if suggested else ""}{" — disabled" if entity["disabled"] else ""}',
-                ))
-            selected = self.zone_draft["entities"].get(purpose, "")
-            options = _with_missing(options, [selected] if selected else [])
-            schema[vol.Optional(purpose, default=selected)] = _select(
-                [_option("", "Not selected")] + options)
+
+            candidates = [entity for entity in available if matches(entity)]
+            candidates.sort(key=lambda entity: (
+                entity["device_id"] not in selected_devices,
+                entity["name"].casefold(),
+            ))
+            suggestions = [
+                entity["entity_id"] for entity in candidates
+                if entity["device_id"] in selected_devices
+            ]
+            selected = _entity_values(self.zone_draft["entities"].get(purpose))
+            if purpose not in self.zone_draft["entities"]:
+                selected = suggestions
+            include_entities = sorted({
+                entity["entity_id"] for entity in candidates
+            } | set(selected))
+            selector_config = {
+                "multiple": True,
+                "reorder": True,
+                "include_entities": include_entities,
+                "filter": purpose_config[purpose],
+            }
+            schema[vol.Optional(purpose, default=selected)] = EntitySelector(selector_config)
         legacy = self.zone_draft["source_entity_ids"]
         if legacy:
             options = [
@@ -308,10 +444,18 @@ class SystemFlow:
     def _summary(self):
         names = {item["id"]: item["name"] for item in self.model["generators"] + self.model["circuits"]}
         lines = [self.model["name"]]
+        outdoor = self.model.get("outdoor", {})
+        lines.append(
+            "Outdoor conditions: "
+            + (", ".join(
+                f"{purpose}: {_display_entity_values(value)}"
+                for purpose, value in outdoor.items() if value
+            ) or "not configured")
+        )
         lines += [f'{item["name"]} ({item["kind"]}, source: {item["source"] or "manual"})' for item in self.model["generators"]]
         lines += [f'{item["name"]} <- {names.get(item["generator_id"], item["generator_id"] or "not linked")} (source: {item["source"] or "manual"})' for item in self.model["circuits"]]
         lines += [
-            f'{item["name"]} <- {", ".join(names.get(id, id + " (missing)") for id in item["circuit_ids"] + item["generator_ids"]) or "not linked"}; areas: {", ".join(item["area_ids"]) or "none"}; devices: {", ".join(item.get("device_ids", [])) or "none"}; entities: {", ".join(f"{purpose}: {entity}" for purpose, entity in item.get("entities", {}).items()) or "none"}; previous sources: {", ".join(item.get("source_entity_ids", [])) or "none"}'
+            f'{item["name"]} <- {", ".join(names.get(id, id + " (missing)") for id in item["circuit_ids"] + item["generator_ids"]) or "not linked"}; areas: {", ".join(item["area_ids"]) or "none"}; devices: {", ".join(item.get("device_ids", [])) or "none"}; entities: {", ".join(f"{purpose}: {_display_entity_values(value)}" for purpose, value in item.get("entities", {}).items()) or "none"}; previous sources: {", ".join(item.get("source_entity_ids", [])) or "none"}'
             for item in self.model["zones"]
         ]
         return "\n\n".join(lines)
