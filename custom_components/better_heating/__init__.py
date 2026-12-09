@@ -293,24 +293,25 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Remove this system's persisted state after restoring any paused learning."""
-    await Store(hass, 1, f"{DOMAIN}.onboarding.{entry.entry_id}").async_remove()
-    runtime = hass.data.get(DOMAIN, {})
-    manager = runtime.get("calibration")
-    temporary_manager = manager is None
-    if temporary_manager:
-        store = Store(hass, 1, f"{DOMAIN}.calibration")
-        if await store.async_load() is not None:
-            manager = CalibrationManager(hass, lambda _entry_id: None)
-            await manager.load()
-    if manager is not None:
-        await manager.remove_entry(entry.entry_id)
+    runtime = hass.data.setdefault(DOMAIN, {"entries": set(), "lock": asyncio.Lock()})
+    async with runtime["lock"]:
+        await Store(hass, 1, f"{DOMAIN}.onboarding.{entry.entry_id}").async_remove()
+        manager = runtime.get("calibration")
+        temporary_manager = manager is None
         if temporary_manager:
-            manager.stop()
-    health = runtime.get("health")
-    if health:
-        health.remove_entry(entry.entry_id)
-    else:
-        registry = ir.async_get(hass)
-        for domain, issue_id in list(registry.issues):
-            if domain == DOMAIN and issue_id.startswith(f"health:{entry.entry_id}:"):
-                ir.async_delete_issue(hass, DOMAIN, issue_id)
+            store = Store(hass, 1, f"{DOMAIN}.calibration")
+            if await store.async_load() is not None:
+                manager = CalibrationManager(hass, lambda _entry_id: None)
+                await manager.load()
+        if manager is not None:
+            await manager.remove_entry(entry.entry_id)
+            if temporary_manager:
+                manager.stop()
+        health = runtime.get("health")
+        if health:
+            health.remove_entry(entry.entry_id)
+        else:
+            registry = ir.async_get(hass)
+            for domain, issue_id in list(registry.issues):
+                if domain == DOMAIN and issue_id.startswith(f"health:{entry.entry_id}:"):
+                    ir.async_delete_issue(hass, DOMAIN, issue_id)

@@ -915,6 +915,36 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(issue["is_persistent"])
         self.assertIn("switch.paused (previously off)", issue["translation_placeholders"]["switches"])
 
+    async def test_removal_serializes_with_new_manager_setup(self):
+        import asyncio
+
+        model = {"name": "House", "generators": [], "circuits": [], "zones": []}
+        first, second = self.entry("one", model), self.entry("two", model)
+        self.entries = [first]
+        await self.integration.async_setup_entry(self.hass, first)
+        manager = self.hass.data["better_heating"]["calibration"]
+        manager.data["session"] = {"entry_id": "one", "phase": "preparation", "learning_switches": []}
+        await manager.store.async_save(manager.data)
+        await self.integration.async_unload_entry(self.hass, first)
+        self.entries = [second]
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def restore(_session):
+            entered.set()
+            await release.wait()
+
+        with patch.object(manager, "_restore_learning", side_effect=restore):
+            removal = asyncio.create_task(self.integration.async_remove_entry(self.hass, first))
+            await entered.wait()
+            setup = asyncio.create_task(self.integration.async_setup_entry(self.hass, second))
+            await asyncio.sleep(0)
+            self.assertFalse(setup.done())
+            release.set()
+            await asyncio.gather(removal, setup)
+        new_manager = self.hass.data["better_heating"]["calibration"]
+        self.assertIsNot(new_manager, manager)
+        self.assertIsNone(new_manager.data["session"])
+
     async def test_learning_pause_is_restored_and_user_changes_are_not_overwritten(self):
         from datetime import datetime, timedelta, timezone
 
