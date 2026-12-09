@@ -23,7 +23,13 @@ def _device_identifies_bsblan(device):
 def discover_areas(hass):
     """Return areas and supported source entities, including unassigned sources."""
     areas = {
-        area.id: {"id": area.id, "name": area.name, "sources": []}
+        area.id: {
+            "id": area.id,
+            "name": area.name,
+            "temperature_entity_id": getattr(area, "temperature_entity_id", None),
+            "humidity_entity_id": getattr(area, "humidity_entity_id", None),
+            "sources": [],
+        }
         for area in area_registry.async_get(hass).async_list_areas()
     }
     devices = device_registry.async_get(hass)
@@ -42,6 +48,7 @@ def discover_areas(hass):
             "integration": entity.platform,
             "disabled": entity.disabled_by is not None,
             "device_id": entity.device_id,
+            "config_entry_id": getattr(entity, "config_entry_id", None),
         }
         if area_id in areas:
             areas[area_id]["sources"].append(source)
@@ -96,12 +103,13 @@ def discover_entities(hass):
             "entity_id": entity.entity_id,
             "name": entity.name or entity.original_name or entity.entity_id,
             "device_id": entity.device_id,
+            "config_entry_id": getattr(entity, "config_entry_id", None),
             "area_id": entity.area_id or (getattr(device, "area_id", None) if device else None),
             "platform": entity.platform,
             "domain": entity.domain,
             "device_class": (
-                state.attributes.get("device_class") if state else
-                getattr(entity, "device_class", None) or getattr(entity, "original_device_class", None)
+                (state.attributes.get("device_class") if state else None)
+                or getattr(entity, "device_class", None) or getattr(entity, "original_device_class", None)
             ),
             "has_current_temperature": bool(
                 state and domain == "climate"
@@ -131,6 +139,7 @@ def discover_entities(hass):
             "entity_id": state.entity_id,
             "name": state.name,
             "device_id": None,
+            "config_entry_id": None,
             "area_id": None,
             "platform": "",
             "domain": domain,

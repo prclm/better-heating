@@ -3,7 +3,7 @@
 from copy import deepcopy
 from uuid import uuid4
 
-import voluptuous as vol
+import probatio
 
 from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.helpers.selector import (
@@ -77,10 +77,10 @@ class SystemFlow:
     def _initialize(self, model=None):
         self.model = deepcopy(model) if model else {
             "name": "", "generators": [], "circuits": [], "zones": [],
-            "outdoor": {"temperature": [], "humidity": []},
+            "outdoor": {},
             "bsb_lan": {"controller_id": "", "groups": []},
         }
-        self.model.setdefault("outdoor", {"temperature": [], "humidity": []})
+        self.model.setdefault("outdoor", {})
         self.model.setdefault("bsb_lan", {"controller_id": "", "groups": []})
         self.model["bsb_lan"].setdefault("controller_id", "")
         self.model["bsb_lan"].setdefault("groups", [])
@@ -98,7 +98,7 @@ class SystemFlow:
             errors = {}
         return self.async_show_form(
             step_id="system",
-            data_schema=vol.Schema({vol.Required("name", default=self.model["name"]): str}),
+            data_schema=probatio.Schema({probatio.Required("name", default=self.model["name"]): str}),
             errors=errors,
         )
 
@@ -122,7 +122,7 @@ class SystemFlow:
                 return await self.async_step_bsb_lan()
         return self.async_show_form(
             step_id="menu",
-            data_schema=vol.Schema({vol.Required("action"): _select([
+            data_schema=probatio.Schema({probatio.Required("action"): _select([
                 _option("generators", "Add or edit generators"),
                 _option("circuits", "Add or edit heating circuits"),
                 _option("zones", "Add or edit heating zones"),
@@ -165,11 +165,11 @@ class SystemFlow:
             return await self.async_step_menu()
         return self.async_show_form(
             step_id="bsb_lan",
-            data_schema=vol.Schema({
-                vol.Optional("controller_id", default=config["controller_id"]): _select(
+            data_schema=probatio.Schema({
+                probatio.Optional("controller_id", default=config["controller_id"]): _select(
                     [_option("", "None / select later")] + controller_options
                 ),
-                vol.Optional("groups", default=config["groups"]): _select(group_options, True),
+                probatio.Optional("groups", default=config["groups"]): _select(group_options, True),
             }),
         )
 
@@ -180,7 +180,7 @@ class SystemFlow:
             return await getattr(self, f"async_step_{self.category[:-1]}")()
         return self.async_show_form(
             step_id="choose",
-            data_schema=vol.Schema({vol.Required("item"): _select(
+            data_schema=probatio.Schema({probatio.Required("item"): _select(
                 [_option("__new__", "Add new")] + _choices(self.model[self.category])
             )}),
             description_placeholders={"category": self.category},
@@ -210,56 +210,48 @@ class SystemFlow:
                 })
                 return await self.async_step_menu()
         schema = {
-            vol.Required("name", default=current.get("name", "")): str,
-            vol.Required("kind", default=current.get("kind", "central")): _select([
+            probatio.Required("name", default=current.get("name", "")): str,
+            probatio.Required("kind", default=current.get("kind", "central")): _select([
                 _option("central", "Central"), _option("decentral", "Decentral"),
                 _option("both", "Central and decentral"),
             ]),
-            vol.Optional("source", default=current.get("source", "")): _select(
+            probatio.Optional("source", default=current.get("source", "")): _select(
                 [_option("", "None / manually entered")] + options
             ),
         }
         if self.current:
-            schema[vol.Optional("delete", default=False)] = bool
-        return self.async_show_form(step_id="generator", data_schema=vol.Schema(schema),
+            schema[probatio.Optional("delete", default=False)] = bool
+        return self.async_show_form(step_id="generator", data_schema=probatio.Schema(schema),
                                     errors={"base": "name_required"} if user_input is not None else {})
 
     async def async_step_outdoor(self, user_input=None):
-        """Select system-wide outdoor temperature and humidity sources."""
-        purposes = ("temperature", "humidity")
+        """Select standalone outdoor sensors and weather fallbacks."""
+        purposes = ("temperature", "humidity", "pressure", "wind_speed", "weather")
+
+        def normalize(config):
+            result = {purpose: [] for purpose in purposes}
+            for purpose in purposes:
+                for entity_id in _entity_values(config.get(purpose)):
+                    destination = "weather" if entity_id.startswith("weather.") else purpose
+                    if entity_id not in result[destination]:
+                        result[destination].append(entity_id)
+            return result
+
         if user_input is not None:
-            self.model["outdoor"] = {
-                purpose: _entity_values(user_input.get(purpose))
-                for purpose in purposes
-            }
+            self.model["outdoor"] = normalize(user_input)
             return await self.async_step_menu()
 
         discovered = discover_entities(self.hass)
-        purpose_config = {
-            "temperature": [
-                {"domain": "sensor", "device_class": "temperature"},
-                {"domain": "weather"},
-            ],
-            "humidity": [
-                {"domain": "sensor", "device_class": "humidity"},
-                {"domain": "weather"},
-            ],
-        }
+        selected_config = normalize(self.model["outdoor"])
         schema = {}
         for purpose in purposes:
-            if purpose == "temperature":
-                matches = lambda entity: (
-                    entity["domain"] == "sensor" and entity["device_class"] == "temperature"
-                ) or (
-                    entity["domain"] == "weather" and entity["has_weather_temperature"]
-                )
-            else:
-                matches = lambda entity: (
-                    entity["domain"] == "sensor" and entity["device_class"] == "humidity"
-                ) or (
-                    entity["domain"] == "weather" and entity["has_weather_humidity"]
-                )
-            candidates = [entity for entity in discovered if matches(entity)]
+            candidates = [
+                entity for entity in discovered
+                if (entity["domain"] == "weather" if purpose == "weather" else
+                    entity["domain"] == "sensor" and
+                    (entity["device_class"] == purpose or
+                     purpose == "pressure" and entity["device_class"] == "atmospheric_pressure"))
+            ]
             candidates.sort(key=lambda entity: (
                 not _is_outdoor_bsblan_sensor(entity),
                 entity["name"].casefold(),
@@ -268,19 +260,22 @@ class SystemFlow:
                 entity["entity_id"] for entity in candidates
                 if purpose == "temperature" and _is_outdoor_bsblan_sensor(entity)
             ]
-            selected = _entity_values(self.model["outdoor"].get(purpose))
-            if not selected:
+            selected = selected_config[purpose]
+            if purpose == "temperature" and purpose not in self.model["outdoor"]:
                 selected = suggestions
             include_entities = sorted({
                 entity["entity_id"] for entity in candidates
             } | set(selected))
-            schema[vol.Optional(purpose, default=selected)] = EntitySelector({
+            schema[probatio.Optional(purpose, default=selected)] = EntitySelector({
                 "multiple": True,
                 "reorder": True,
                 "include_entities": include_entities,
-                "filter": purpose_config[purpose],
+                "filter": [{"domain": "weather"}] if purpose == "weather" else [
+                    {"domain": "sensor", "device_class": device_class}
+                    for device_class in (("pressure", "atmospheric_pressure") if purpose == "pressure" else (purpose,))
+                ],
             })
-        return self.async_show_form(step_id="outdoor", data_schema=vol.Schema(schema))
+        return self.async_show_form(step_id="outdoor", data_schema=probatio.Schema(schema))
 
     async def async_step_circuit(self, user_input=None):
         current = self.current or {}
@@ -299,16 +294,16 @@ class SystemFlow:
                 return await self.async_step_menu()
         generator_options = _with_missing(_choices(generators), [current["generator_id"]] if current.get("generator_id") else [])
         schema = {
-            vol.Required("name", default=current.get("name", "")): str,
-            vol.Optional("generator_id", default=current.get("generator_id", "")): _select(
+            probatio.Required("name", default=current.get("name", "")): str,
+            probatio.Optional("generator_id", default=current.get("generator_id", "")): _select(
                 [_option("", "Not linked")] + generator_options),
-            vol.Optional("source", default=current.get("source", "")): _select(
+            probatio.Optional("source", default=current.get("source", "")): _select(
                 [_option("", "None / manually entered")] + options
             ),
         }
         if self.current:
-            schema[vol.Optional("delete", default=False)] = bool
-        return self.async_show_form(step_id="circuit", data_schema=vol.Schema(schema),
+            schema[probatio.Optional("delete", default=False)] = bool
+        return self.async_show_form(step_id="circuit", data_schema=probatio.Schema(schema),
                                     errors={"base": "name_required"} if user_input is not None else {})
 
     async def async_step_zone(self, user_input=None):
@@ -336,17 +331,17 @@ class SystemFlow:
         ]
         selected_areas = current.get("area_ids", self.legacy_area_ids if not self.model["zones"] else [])
         schema = {
-            vol.Required("name", default=current.get("name", "")): str,
-            vol.Optional("area_ids", default=selected_areas): _select(
+            probatio.Required("name", default=current.get("name", "")): str,
+            probatio.Optional("area_ids", default=selected_areas): _select(
                 _with_missing(area_options, selected_areas), True),
-            vol.Optional("circuit_ids", default=current.get("circuit_ids", [])): _select(
+            probatio.Optional("circuit_ids", default=current.get("circuit_ids", [])): _select(
                 _with_missing(_choices(self.model["circuits"]), current.get("circuit_ids", [])), True),
-            vol.Optional("generator_ids", default=current.get("generator_ids", [])): _select(
+            probatio.Optional("generator_ids", default=current.get("generator_ids", [])): _select(
                 _with_missing(_choices(decentral), current.get("generator_ids", [])), True),
         }
         if self.current:
-            schema[vol.Optional("delete", default=False)] = bool
-        return self.async_show_form(step_id="zone", data_schema=vol.Schema(schema),
+            schema[probatio.Optional("delete", default=False)] = bool
+        return self.async_show_form(step_id="zone", data_schema=probatio.Schema(schema),
                                     errors={"base": "name_required"} if user_input is not None else {})
 
     async def async_step_zone_devices(self, user_input=None):
@@ -367,8 +362,8 @@ class SystemFlow:
             })
         return self.async_show_form(
             step_id="zone_devices",
-            data_schema=vol.Schema({
-                vol.Optional("device_ids", default=selected): _select(
+            data_schema=probatio.Schema({
+                probatio.Optional("device_ids", default=selected): _select(
                     _with_missing(options, selected), True),
             }),
         )
@@ -386,6 +381,10 @@ class SystemFlow:
             self._save_item(self.zone_draft)
             return await self.async_step_menu()
         area_ids = set(self.zone_draft["area_ids"])
+        areas = [
+            area for area in discover_areas(self.hass)[0]
+            if area["id"] in area_ids
+        ]
         available = [
             entity for entity in discover_entities(self.hass)
             if entity["area_id"] in area_ids
@@ -440,10 +439,11 @@ class SystemFlow:
                 entity["device_id"] not in selected_devices,
                 entity["name"].casefold(),
             ))
-            suggestions = [
-                entity["entity_id"] for entity in candidates
-                if entity["device_id"] in selected_devices
-            ]
+            if purpose in ("room_temperature", "humidity"):
+                field = "temperature_entity_id" if purpose == "room_temperature" else "humidity_entity_id"
+                suggestions = list(dict.fromkeys(area[field] for area in areas if area[field]))
+            else:
+                suggestions = [entity["entity_id"] for entity in candidates]
             selected = _entity_values(self.zone_draft["entities"].get(purpose))
             if purpose not in self.zone_draft["entities"]:
                 selected = suggestions
@@ -456,16 +456,28 @@ class SystemFlow:
                 "include_entities": include_entities,
                 "filter": purpose_config[purpose],
             }
-            schema[vol.Optional(purpose, default=selected)] = EntitySelector(selector_config)
+            schema[probatio.Optional(purpose, default=selected)] = EntitySelector(selector_config)
         legacy = self.zone_draft["source_entity_ids"]
         if legacy:
             options = [
                 _option(entity["entity_id"], f'{entity["name"]} ({entity["entity_id"]})')
                 for entity in available if entity["entity_id"] in legacy
             ]
-            schema[vol.Optional("legacy_sources", default=legacy)] = _select(
+            schema[probatio.Optional("legacy_sources", default=legacy)] = _select(
                 _with_missing(options, legacy), True)
-        return self.async_show_form(step_id="zone_entities", data_schema=vol.Schema(schema))
+        missing = [
+            f'{area["name"]}: {", ".join(label for field, label in (("temperature_entity_id", "temperature"), ("humidity_entity_id", "humidity")) if not area[field])}'
+            for area in areas
+            if not area["temperature_entity_id"] or not area["humidity_entity_id"]
+        ]
+        missing.extend(
+            f"{area_id}: area no longer available"
+            for area_id in sorted(area_ids - {area["id"] for area in areas})
+        )
+        return self.async_show_form(
+            step_id="zone_entities", data_schema=probatio.Schema(schema),
+            description_placeholders={"missing_area_sensors": "; ".join(missing) or "None"},
+        )
 
     async def async_step_confirm(self, user_input=None):
         if user_input is not None:
@@ -474,7 +486,7 @@ class SystemFlow:
             return await self.async_step_menu()
         return self.async_show_form(
             step_id="confirm",
-            data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+            data_schema=probatio.Schema({probatio.Required("confirm", default=False): bool}),
             description_placeholders={"summary": self._summary()},
         )
 

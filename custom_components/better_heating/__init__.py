@@ -1,24 +1,32 @@
 """Set up Better Heating systems and their virtual devices."""
 
 import asyncio
+from datetime import timedelta
 from pathlib import Path
 
-import voluptuous as vol
+import probatio
 
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN, PANEL_STATIC_URL, PANEL_URL_PATH
+from .calibration_session import CalibrationManager
+from .health import SystemHealth
 from .onboarding import discover_areas, discover_bsblan, discover_entities
 
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 STATIC_REGISTERED = f"{DOMAIN}_static_registered"
 REGISTERED = f"{DOMAIN}_websocket_registered"
+PLATFORMS = [Platform.SENSOR, Platform.NUMBER]
 
 
 def _model(entry):
@@ -68,12 +76,35 @@ async def _async_options_updated(hass, entry):
     model = _model(entry)
     if model and entry.title != model["name"]:
         hass.config_entries.async_update_entry(entry, title=model["name"])
+        return
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/systems"})
+def _remove_obsolete_calibration_entities(hass, entry):
+    """Remove only calibration entities belonging to removed zone/area pairs."""
+    model = _model(entry)
+    expected = {
+        f'{entry.entry_id}:calibration:{zone["id"]}:{area}:{category}:{kind}'
+        for zone in (model or {}).get("zones", [])
+        for area in zone.get("area_ids", [])
+        for category in ("temperature", "humidity")
+        for kind in ("last", "interval")
+    }
+    registry = er.async_get(hass)
+    for entity in list(registry.entities.values()):
+        identifier = getattr(entity, "unique_id", "") or ""
+        if (entity.platform == DOMAIN and getattr(entity, "config_entry_id", None) == entry.entry_id
+                and identifier.startswith(f"{entry.entry_id}:calibration:") and identifier not in expected):
+            registry.async_remove(entity.entity_id)
+
+
+@websocket_api.websocket_command({probatio.Required("type"): f"{DOMAIN}/systems"})
 @websocket_api.async_response
 async def websocket_systems(hass, connection, msg):
     """Return saved structures and currently discoverable sources."""
+    health = hass.data.get(DOMAIN, {}).get("health")
+    if health:
+        health.refresh()
     areas, unassigned = discover_areas(hass)
     controllers, circuits = discover_bsblan(hass)
     entries = hass.config_entries.async_entries(DOMAIN)
@@ -114,7 +145,83 @@ async def websocket_systems(hass, connection, msg):
             entity for entity in discover_entities(hass)
             if entity["device_id"] in devices or entity["entity_id"] in entity_ids
         ],
+        "health": health.warnings if health else {},
     })
+
+
+@websocket_api.websocket_command({
+    probatio.Required("type"): f"{DOMAIN}/calibration",
+    probatio.Required("entry_id"): str,
+    probatio.Required("action"): str,
+    probatio.Optional("entity_ids"): [str],
+    probatio.Optional("entity_id"): str,
+    probatio.Optional("end"): str,
+    probatio.Optional("category"): str,
+    probatio.Optional("method"): str,
+    probatio.Optional("reference"): object,
+    probatio.Optional("unit"): str,
+    probatio.Optional("master"): str,
+    probatio.Optional("decision"): str,
+    probatio.Optional("pause_learning"): bool,
+    probatio.Optional("proposal"): dict,
+})
+@websocket_api.async_response
+async def websocket_calibration(hass, connection, msg):
+    """Read or update the explicitly controlled calibration session."""
+    manager = hass.data[DOMAIN]["calibration"]
+    entry_id, action = msg["entry_id"], msg["action"]
+    try:
+        if entry_id not in hass.data[DOMAIN]["entries"]:
+            raise ValueError("Heating system is not loaded")
+        if action != "view":
+            connection.require_admin()
+        incomplete = None
+        if action == "prepare":
+            await manager.prepare(entry_id, msg.get("entity_ids", []), msg.get("pause_learning", False))
+        elif action == "start":
+            await manager.start_timer(entry_id, msg.get("end"))
+        elif action == "reference":
+            await manager.set_reference(
+                entry_id, msg.get("category"), msg.get("method"),
+                msg.get("reference"), msg.get("unit"), msg.get("master"),
+            )
+        elif action == "decide":
+            await manager.decide(entry_id, msg.get("entity_id"), msg.get("decision"))
+        elif action == "apply":
+            await manager.apply_automatic(entry_id, msg.get("entity_id"), msg.get("proposal"))
+        elif action == "finish":
+            incomplete = await manager.finish(entry_id)
+        elif action == "cancel":
+            await manager.cancel(entry_id)
+        elif action != "view":
+            raise ValueError("Unsupported calibration action")
+        response = manager.view(entry_id)
+        if incomplete is not None:
+            response["incomplete"] = incomplete
+        connection.send_result(msg["id"], response)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_calibration", str(err))
+
+
+@websocket_api.websocket_command({
+    probatio.Required("type"): f"{DOMAIN}/fix_health",
+    probatio.Required("entry_id"): str,
+    probatio.Required("issue_id"): str,
+    probatio.Required("entity_id"): str,
+})
+@websocket_api.async_response
+async def websocket_fix_health(hass, connection, msg):
+    """Apply an explicitly selected, supported health fix."""
+    connection.require_admin()
+    runtime = hass.data[DOMAIN]
+    try:
+        if msg["entry_id"] not in runtime["entries"]:
+            raise ValueError("Heating system is not loaded")
+        runtime["health"].apply_area_sensor(msg["entry_id"], msg["issue_id"], msg["entity_id"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_health_fix", str(err))
+        return
+    connection.send_result(msg["id"], runtime["health"].warnings)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -128,8 +235,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass.data[STATIC_REGISTERED] = True
         if not hass.data.get(REGISTERED):
             websocket_api.async_register_command(hass, websocket_systems)
+            websocket_api.async_register_command(hass, websocket_calibration)
+            websocket_api.async_register_command(hass, websocket_fix_health)
             hass.data[REGISTERED] = True
         if not runtime["entries"]:
+            def get_model(entry_id):
+                return next(
+                    (_model(item) for item in hass.config_entries.async_entries(DOMAIN)
+                     if item.entry_id == entry_id),
+                    None,
+                )
+            runtime["calibration"] = CalibrationManager(hass, get_model)
+            await runtime["calibration"].load()
+            runtime["health"] = SystemHealth(hass, runtime["calibration"], runtime["entries"])
+            runtime["health_unsubscribe"] = runtime["calibration"].add_listener(runtime["health"].refresh)
+
+            @callback
+            def refresh_health(_now):
+                runtime["health"].refresh()
+
+            runtime["health_timer"] = async_track_time_interval(
+                hass, refresh_health, timedelta(minutes=5)
+            )
             integration = await async_get_integration(hass, DOMAIN)
             await panel_custom.async_register_panel(
                 hass,
@@ -140,21 +267,51 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 module_url=f"{PANEL_STATIC_URL}/panel.js?v={integration.version}",
             )
         _sync_devices(hass, entry)
+        _remove_obsolete_calibration_entities(hass, entry)
+        await runtime["calibration"].sync_groups(entry.entry_id)
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
         entry.async_on_unload(entry.add_update_listener(_async_options_updated))
         runtime["entries"].add(entry.entry_id)
+        runtime["health"].refresh()
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Remove the shared panel only after the last system unloads."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     runtime = hass.data[DOMAIN]
     async with runtime["lock"]:
         runtime["entries"].discard(entry.entry_id)
         if not runtime["entries"]:
+            runtime["calibration"].stop()
+            runtime["health_timer"]()
+            runtime["health_unsubscribe"]()
             frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Remove any selection left by the earlier onboarding prototype."""
-    await Store(hass, 1, f"{DOMAIN}.onboarding.{entry.entry_id}").async_remove()
+    """Remove this system's persisted state after restoring any paused learning."""
+    runtime = hass.data.setdefault(DOMAIN, {"entries": set(), "lock": asyncio.Lock()})
+    async with runtime["lock"]:
+        await Store(hass, 1, f"{DOMAIN}.onboarding.{entry.entry_id}").async_remove()
+        manager = runtime.get("calibration")
+        temporary_manager = manager is None
+        if temporary_manager:
+            store = Store(hass, 1, f"{DOMAIN}.calibration")
+            if await store.async_load() is not None:
+                manager = CalibrationManager(hass, lambda _entry_id: None)
+                await manager.load()
+        if manager is not None:
+            await manager.remove_entry(entry.entry_id)
+            if temporary_manager:
+                manager.stop()
+        health = runtime.get("health")
+        if health:
+            health.remove_entry(entry.entry_id)
+        else:
+            registry = ir.async_get(hass)
+            for domain, issue_id in list(registry.issues):
+                if domain == DOMAIN and issue_id.startswith(f"health:{entry.entry_id}:"):
+                    ir.async_delete_issue(hass, DOMAIN, issue_id)
