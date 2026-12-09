@@ -362,6 +362,14 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
                 unique_id="temperature",
                 name="Temperature",
             ),
+            "unrelated-parameter": SimpleNamespace(
+                entity_id="sensor.boiler_8310",
+                platform="mqtt",
+                domain="sensor",
+                device_id="generic",
+                unique_id="S8310_0",
+                name="Boiler temperature",
+            ),
         })
         controllers, _ = self.integration.discover_bsblan(self.hass)
         self.assertEqual(

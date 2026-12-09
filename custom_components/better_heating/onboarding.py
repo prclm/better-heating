@@ -4,16 +4,7 @@ import re
 
 from homeassistant.helpers import area_registry, device_registry, entity_registry
 
-from .bsb_lan_presets import PARAMETER_IDS
-
-
-_BSB_PARAMETER_RE = re.compile(r"(?<!\d)(\d{3,5})(?!\d)")
 _BSB_MARKERS = ("bsb-lan", "bsblan")
-
-
-def _contains_bsb_parameter(value):
-    """Return whether text contains a parameter number from the BSB-LAN catalog."""
-    return any(int(match.group(1)) in PARAMETER_IDS for match in _BSB_PARAMETER_RE.finditer(value or ""))
 
 
 def _device_identifies_bsblan(device):
@@ -200,19 +191,10 @@ def discover_bsblan(hass):
     for entity in entities:
         if entity.platform != "mqtt":
             continue
-        parameter_match = _contains_bsb_parameter(
-            " ".join((
-                getattr(entity, "unique_id", ""),
-                entity.entity_id,
-                getattr(entity, "name", "") or "",
-            ))
-        )
         device = registry.async_get(entity.device_id) if entity.device_id else None
-        if not parameter_match and not (device and _device_identifies_bsblan(device)):
+        if not device or not _device_identifies_bsblan(device):
             continue
-        if device and device.id in controller_ids:
-            continue
-        if not device:
+        if device.id in controller_ids:
             continue
         mqtt_devices[device.id] = device
     for device in mqtt_devices.values():
