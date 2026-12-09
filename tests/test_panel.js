@@ -188,6 +188,15 @@ test("shows calibration corrections and sends explicit per-sensor decisions", as
   assert.equal(calls[1].action, "decide");
   assert.equal(calls[1].decision, "manual");
   assert.equal(calls[1].entity_id, "sensor.room");
+  state.session.results = [];
+  state.session.decisions = { "sensor.room": "ignored" };
+  panel.renderCalibration(state);
+  assert.ok(!allElements(root).some((element) => element.textContent === "Ignore"));
+  allElements(root).find((element) => element.textContent === "Include again").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls[2].action, "decide");
+  assert.equal(calls[2].decision, "include");
+  assert.equal(calls[2].entity_id, "sensor.room");
 });
 
 test("renders system health warnings and calibration action", () => {

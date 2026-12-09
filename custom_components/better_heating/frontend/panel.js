@@ -363,7 +363,10 @@ class BetterHeatingPanel extends HTMLElement {
             button(row, "Applied manually", () => this.calibrationAction("decide", { entity_id: reading.entity_id, decision: "manual" }));
             button(row, "Already correct", () => this.calibrationAction("decide", { entity_id: reading.entity_id, decision: "correct" }));
           }
-          button(row, "Ignore", () => this.calibrationAction("decide", { entity_id: reading.entity_id, decision: "ignored" }));
+          const ignored = session.decisions[reading.entity_id] === "ignored";
+          button(row, ignored ? "Include again" : "Ignore", () => this.calibrationAction("decide", {
+            entity_id: reading.entity_id, decision: ignored ? "include" : "ignored",
+          }));
           if (session.decisions[reading.entity_id]) element(row, "span", ` · ${session.decisions[reading.entity_id]}`);
         }
       }

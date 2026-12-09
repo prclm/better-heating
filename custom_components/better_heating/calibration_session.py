@@ -490,16 +490,21 @@ class CalibrationManager:
             session = self._session(entry_id)
             if session["phase"] != "results":
                 raise ValueError("No readings are available")
-            if decision not in ("manual", "correct", "ignored"):
+            if decision not in ("manual", "correct", "ignored", "include"):
                 raise ValueError("Unsupported sensor action")
             if entity_id not in {item["entity_id"] for item in session["readings"]}:
                 raise ValueError("Sensor is not part of this session")
-            if decision != "ignored" and entity_id not in {item["entity_id"] for item in session["results"]}:
+            if decision == "include" and session["decisions"].get(entity_id) != "ignored":
+                raise ValueError("Sensor is not ignored")
+            if decision in ("manual", "correct") and entity_id not in {item["entity_id"] for item in session["results"]}:
                 raise ValueError("Choose a reference before confirming a sensor")
             updated = deepcopy(self.data)
             updated_session = updated["session"]
-            updated_session["decisions"][entity_id] = decision
-            if decision == "ignored":
+            if decision == "include":
+                updated_session["decisions"].pop(entity_id)
+            else:
+                updated_session["decisions"][entity_id] = decision
+            if decision in ("ignored", "include"):
                 category = next(item["category"] for item in session["readings"] if item["entity_id"] == entity_id)
                 affected = {item["entity_id"] for item in session["readings"] if item["category"] == category}
                 updated_session["results"] = [item for item in session["results"] if item["entity_id"] not in affected]

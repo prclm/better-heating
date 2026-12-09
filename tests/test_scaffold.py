@@ -905,6 +905,18 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session["decisions"]["sensor.bad"], "ignored")
         with self.assertRaisesRegex(ValueError, "master"):
             await manager.set_reference("one", "temperature", "master", master="sensor.bad")
+        await manager.decide("one", "sensor.one", "correct")
+        await manager.decide("one", "sensor.bad", "include")
+        session = manager.view("one")["session"]
+        self.assertEqual(session["results"], [])
+        self.assertEqual(session["decisions"], {})
+        self.assertNotIn("temperature", session["references"])
+        with self.assertRaisesRegex(ValueError, "not ignored"):
+            await manager.decide("one", "sensor.bad", "include")
+        await manager.set_reference("one", "temperature", "mean")
+        self.assertTrue(all(item["target"] == 44 for item in manager.view("one")["session"]["results"]))
+        await manager.decide("one", "sensor.bad", "ignored")
+        await manager.set_reference("one", "temperature", "mean")
         await manager.decide("one", "sensor.one", "ignored")
         self.assertEqual(manager.view("one")["session"]["results"], [])
         self.assertEqual(len(await manager.finish("one")), 1)
