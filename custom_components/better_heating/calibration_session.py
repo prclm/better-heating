@@ -19,6 +19,9 @@ from .onboarding import discover_entities
 
 _LOGGER = logging.getLogger(__name__)
 
+# Both models expose additive temperature and humidity offsets through Zigbee2MQTT.
+_SUPPORTED_SONOFF_MODELS = frozenset({"SNZB-02B", "SNZB-02DR2"})
+
 
 class CalibrationManager:
     """Keep calibration state independent of the sidebar's lifetime."""
@@ -139,7 +142,7 @@ class CalibrationManager:
         }
 
     def _automatic_mapping(self, session, entity_id):
-        """Recognize only the verified Zigbee2MQTT AirGuard entity identities."""
+        """Recognize verified Zigbee2MQTT sensor and calibration entity identities."""
         registry = er.async_get(self.hass)
         entities = registry.entities.values()
         source = next((item for item in entities if item.entity_id == entity_id), None)
@@ -147,7 +150,8 @@ class CalibrationManager:
         if not source or not reading or source.platform != "mqtt" or not source.device_id or source.disabled_by:
             return None
         device = dr.async_get(self.hass).async_get(source.device_id)
-        if not device or device.manufacturer != "SONOFF" or getattr(device, "model_id", None) != "SNZB-02DR2":
+        if (not device or device.manufacturer != "SONOFF"
+                or getattr(device, "model_id", None) not in _SUPPORTED_SONOFF_MODELS):
             return None
         identity = source.unique_id or ""
         identifiers = [

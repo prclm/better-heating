@@ -726,7 +726,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.finish("one")
         self.assertIn("last", manager.view("one")["groups"]["z:room:temperature"])
 
-    async def test_airguard_automatic_offset_is_confirmed_and_guarded(self):
+    async def test_sonoff_automatic_offset_is_confirmed_and_guarded(self):
         from datetime import datetime, timedelta, timezone
 
         model = {
@@ -737,7 +737,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.entries = [entry]
         self.areas = [SimpleNamespace(id="room", name="Room")]
         self.registry.devices["airguard"] = SimpleNamespace(
-            id="airguard", area_id="room", manufacturer="SONOFF", model_id="SNZB-02DR2",
+            id="airguard", area_id="room", manufacturer="SONOFF", model_id="SNZB-02B",
             identifiers={("mqtt", "zigbee2mqtt_0x123")}, name="AirGuard", name_by_user=None,
             config_entry_id="mqtt",
         )
@@ -823,6 +823,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_call.assert_not_called()
         await manager.cancel("one")
         self.entities["sensor.room"].unique_id = "0x123_humidity_zigbee2mqtt"
+        self.registry.devices["airguard"].model_id = "SNZB-02B"
         self.entities["sensor.room"].device_class = "humidity"
         self.entities["number.offset"].unique_id = "0x123_humidity_calibration_zigbee2mqtt"
         states["sensor.room"].state = "45"
