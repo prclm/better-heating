@@ -85,6 +85,9 @@ async def websocket_systems(hass, connection, msg):
         if not model:
             continue
         devices.update(item["source"] for item in model["generators"] + model["circuits"] if item.get("source"))
+        bsb_lan = model.get("bsb_lan", {})
+        if bsb_lan.get("controller_id"):
+            devices.add(bsb_lan["controller_id"])
         for zone in model["zones"]:
             devices.update(zone.get("device_ids", []))
             zone_devices.update(zone.get("device_ids", []))

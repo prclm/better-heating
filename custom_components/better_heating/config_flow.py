@@ -14,6 +14,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN
+from .bsb_lan_presets import PARAMETER_GROUPS
 from .onboarding import discover_areas, discover_bsblan, discover_entities, discover_zone_devices
 
 
@@ -77,8 +78,12 @@ class SystemFlow:
         self.model = deepcopy(model) if model else {
             "name": "", "generators": [], "circuits": [], "zones": [],
             "outdoor": {"temperature": [], "humidity": []},
+            "bsb_lan": {"controller_id": "", "groups": []},
         }
         self.model.setdefault("outdoor", {"temperature": [], "humidity": []})
+        self.model.setdefault("bsb_lan", {"controller_id": "", "groups": []})
+        self.model["bsb_lan"].setdefault("controller_id", "")
+        self.model["bsb_lan"].setdefault("groups", [])
         self.current = None
         self.legacy_area_ids = []
 
@@ -113,6 +118,8 @@ class SystemFlow:
                 return await self.async_step_choose()
             elif action == "outdoor":
                 return await self.async_step_outdoor()
+            elif action == "bsb_lan":
+                return await self.async_step_bsb_lan()
         return self.async_show_form(
             step_id="menu",
             data_schema=vol.Schema({vol.Required("action"): _select([
@@ -120,6 +127,7 @@ class SystemFlow:
                 _option("circuits", "Add or edit heating circuits"),
                 _option("zones", "Add or edit heating zones"),
                 _option("outdoor", "Configure outdoor conditions"),
+                _option("bsb_lan", "Configure BSB-LAN data groups"),
                 _option("name", "Change system name"),
                 _option("finish", "Review and save"),
             ])}),
@@ -128,12 +136,41 @@ class SystemFlow:
                 "generators": ", ".join(item["name"] for item in self.model["generators"]) or "—",
                 "circuits": ", ".join(item["name"] for item in self.model["circuits"]) or "—",
                 "zones": ", ".join(item["name"] for item in self.model["zones"]) or "—",
+                "bsb_lan": self._bsb_lan_summary(),
                 "outdoor": ", ".join(
                     f'{purpose}: {", ".join(_entity_values(value))}'
                     for purpose, value in self.model.get("outdoor", {}).items() if value
                 ) or "not configured",
             },
             errors=errors or {},
+        )
+
+    def _bsb_lan_summary(self):
+        config = self.model.get("bsb_lan", {})
+        selected = {group.id: group.label for group in PARAMETER_GROUPS}
+        groups = [selected[group_id] for group_id in config.get("groups", []) if group_id in selected]
+        return ", ".join(groups) or "not configured"
+
+    async def async_step_bsb_lan(self, user_input=None):
+        controllers, _ = discover_bsblan(self.hass)
+        config = self.model["bsb_lan"]
+        controller_options = _with_missing(
+            _choices(controllers),
+            [config["controller_id"]] if config["controller_id"] else [],
+        )
+        group_options = [_option(group.id, group.label) for group in PARAMETER_GROUPS]
+        if user_input is not None:
+            config["controller_id"] = user_input.get("controller_id", "")
+            config["groups"] = user_input.get("groups", [])
+            return await self.async_step_menu()
+        return self.async_show_form(
+            step_id="bsb_lan",
+            data_schema=vol.Schema({
+                vol.Optional("controller_id", default=config["controller_id"]): _select(
+                    [_option("", "None / select later")] + controller_options
+                ),
+                vol.Optional("groups", default=config["groups"]): _select(group_options, True),
+            }),
         )
 
     async def async_step_choose(self, user_input=None):
@@ -444,6 +481,7 @@ class SystemFlow:
     def _summary(self):
         names = {item["id"]: item["name"] for item in self.model["generators"] + self.model["circuits"]}
         lines = [self.model["name"]]
+        lines.append(f'BSB-LAN groups: {self._bsb_lan_summary()}')
         outdoor = self.model.get("outdoor", {})
         lines.append(
             "Outdoor conditions: "

@@ -91,7 +91,7 @@ An adapter declares **capabilities**:
 Adapter kinds:
 
 - **Generic entity adapter:** assembled in the UI from entities, attributes and services (inspired by Thermal Comfort's entity/attribute selection).
-- **BSB-LAN adapter:** ships presets and proposes mappings from detected entities or parameters. Detection only suggests; the user confirms.
+- **BSB-LAN adapter:** ships component-level parameter groups and offers detected controllers for selection. Groups are opt-in, none preselected; users choose groups rather than individual parameters. Control groups are separate and have no effect unless explicitly enabled by future control support.
 - **Future adapters** for other interfaces.
 
 ## Data inputs from rooms
