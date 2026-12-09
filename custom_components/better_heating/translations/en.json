@@ -1,5 +1,9 @@
 {
   "issues": {
+    "learning_recovery": {
+      "title": "Restore thermostat learning",
+      "description": "A removed heating system could not restore learning. Review these switches and restore their previous state manually: {switches}.\n\nReason: {reason}"
+    },
     "system_health": {
       "title": "Heating system health",
       "description": "{message}\n\nOpen System Health for more information and resolve the issue in the source integration or run calibration as appropriate.",

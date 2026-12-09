@@ -11,6 +11,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
 from .calibration import compare, completed_groups, eligible_sensors, snapshot, utc_now
@@ -19,8 +20,10 @@ from .onboarding import discover_entities
 
 _LOGGER = logging.getLogger(__name__)
 
-# Both models expose additive temperature and humidity offsets through Zigbee2MQTT.
-_SUPPORTED_SONOFF_MODELS = frozenset({"SNZB-02B", "SNZB-02DR2"})
+# These Zigbee2MQTT models document additive offsets for both measurements.
+_SUPPORTED_SONOFF_MODELS = frozenset({
+    "SNZB-02B", "SNZB-02D", "SNZB-02DR2", "SNZB-02P", "SNZB-02WD",
+})
 
 
 class CalibrationManager:
@@ -49,14 +52,14 @@ class CalibrationManager:
         return self.data["entries"].get(entry_id, {}).get("groups", {}).get(key, {})
 
     async def sync_groups(self, entry_id):
-        model = self.get_model(entry_id)
-        expected = {
-            f'{zone["id"]}:{area}:{category}'
-            for zone in (model or {}).get("zones", [])
-            for area in zone.get("area_ids", [])
-            for category in ("temperature", "humidity")
-        }
         async with self.lock:
+            model = self.get_model(entry_id)
+            expected = {
+                f'{zone["id"]}:{area}:{category}'
+                for zone in (model or {}).get("zones", [])
+                for area in zone.get("area_ids", [])
+                for category in ("temperature", "humidity")
+            }
             updated = deepcopy(self.data)
             groups = updated["entries"].get(entry_id, {}).get("groups", {})
             obsolete = set(groups) - expected
@@ -71,12 +74,12 @@ class CalibrationManager:
         if (isinstance(days, bool) or not isinstance(days, (int, float)) or not math.isfinite(days)
                 or int(days) != days or not 1 <= days <= 3650):
             raise ValueError("Calibration interval must be a whole number between 1 and 3650 days")
-        model = self.get_model(entry_id)
-        if not model or category not in ("temperature", "humidity") or not any(
-            item["id"] == zone and area in item.get("area_ids", []) for item in model["zones"]
-        ):
-            raise ValueError("Heating zone or area is unavailable")
         async with self.lock:
+            model = self.get_model(entry_id)
+            if not model or category not in ("temperature", "humidity") or not any(
+                item["id"] == zone and area in item.get("area_ids", []) for item in model["zones"]
+            ):
+                raise ValueError("Heating zone or area is unavailable")
             updated = deepcopy(self.data)
             entry = updated["entries"].setdefault(entry_id, {"groups": {}})
             group = entry["groups"].setdefault(f"{zone}:{area}:{category}", {})
@@ -190,6 +193,11 @@ class CalibrationManager:
         unit = "°C" if reading["category"] == "temperature" else "%"
         if not state or state.attributes.get("unit_of_measurement") != unit:
             raise ValueError("Calibration number is unavailable or has an unsupported unit.")
+        baseline = session.get("offset_baselines", {}).get(entity_id)
+        if (not baseline or baseline["entity_id"] != target
+                or baseline["state"] != state.state
+                or baseline["last_changed"] != state.last_changed.isoformat()):
+            raise ValueError("Calibration offset changed or was unavailable at measurement; repeat the measurement.")
         try:
             current = float(state.state)
             minimum = float(state.attributes["min"])
@@ -396,7 +404,8 @@ class CalibrationManager:
                 raise ValueError("End time must be in the future")
             updated = deepcopy(self.data)
             updated["session"].update(phase="waiting", end=deadline.isoformat(), error=None,
-                                      readings=[], references={}, results=[], decisions={}, write_attempts={})
+                                      readings=[], references={}, results=[], decisions={}, write_attempts={},
+                                      offset_baselines={})
             await self.store.async_save(updated)
             self.data = updated
             self._schedule(deadline)
@@ -409,6 +418,15 @@ class CalibrationManager:
                 return
             updated = deepcopy(self.data)
             updated["session"]["readings"] = snapshot(session["participants"], self.hass.states)
+            updated["session"]["offset_baselines"] = {}
+            for reading in updated["session"]["readings"]:
+                target = self._automatic_mapping(updated["session"], reading["entity_id"])
+                state = self.hass.states.get(target) if target else None
+                if state and state.state not in ("unknown", "unavailable"):
+                    updated["session"]["offset_baselines"][reading["entity_id"]] = {
+                        "entity_id": target, "state": state.state,
+                        "last_changed": state.last_changed.isoformat(),
+                    }
             updated["session"]["phase"] = "results"
             updated["session"]["end"] = None
             if any(not self._learning_still_paused(item) for item in session.get("learning_switches", [])):
@@ -437,16 +455,21 @@ class CalibrationManager:
                 for item in session["readings"]
             ):
                 raise ValueError("Ignore unavailable sensors explicitly or repeat the measurement")
-            result = compare(session["readings"], category, method, reference=reference, unit=unit, master=master)
+            result = compare(
+                [item for item in session["readings"]
+                 if session["decisions"].get(item["entity_id"]) != "ignored"],
+                category, method, reference=reference, unit=unit, master=master,
+            )
             updated = deepcopy(self.data)
             session = updated["session"]
             session["references"][category] = {
                 "method": method, "reference": reference, "unit": unit, "master": master,
             }
-            affected = {item["entity_id"] for item in result}
+            affected = {item["entity_id"] for item in session["readings"] if item["category"] == category}
             session["results"] = [item for item in session["results"] if item["entity_id"] not in affected] + result
             for entity_id in affected:
-                session["decisions"].pop(entity_id, None)
+                if session["decisions"].get(entity_id) != "ignored":
+                    session["decisions"].pop(entity_id, None)
             await self.store.async_save(updated)
             self.data = updated
 
@@ -462,7 +485,16 @@ class CalibrationManager:
             if decision != "ignored" and entity_id not in {item["entity_id"] for item in session["results"]}:
                 raise ValueError("Choose a reference before confirming a sensor")
             updated = deepcopy(self.data)
-            updated["session"]["decisions"][entity_id] = decision
+            updated_session = updated["session"]
+            updated_session["decisions"][entity_id] = decision
+            if decision == "ignored":
+                category = next(item["category"] for item in session["readings"] if item["entity_id"] == entity_id)
+                affected = {item["entity_id"] for item in session["readings"] if item["category"] == category}
+                updated_session["results"] = [item for item in session["results"] if item["entity_id"] not in affected]
+                updated_session["references"].pop(category, None)
+                for other in affected - {entity_id}:
+                    if updated_session["decisions"].get(other) != "ignored":
+                        updated_session["decisions"].pop(other, None)
             await self.store.async_save(updated)
             self.data = updated
 
@@ -522,3 +554,32 @@ class CalibrationManager:
             await self.store.async_save(updated)
             self.data = updated
             self.stop()
+
+    async def remove_entry(self, entry_id):
+        """Remove an entry without losing manual learning-restoration instructions."""
+        async with self.lock:
+            session = self.data.get("session")
+            if session and session["entry_id"] == entry_id:
+                try:
+                    await self._restore_learning(session)
+                except (ValueError, HomeAssistantError, OSError) as err:
+                    remaining = [
+                        f'{item["entity_id"]} (previously {item["original"]})'
+                        for item in session.get("learning_switches", [])
+                        if item["status"] not in ("unchanged", "restored")
+                    ]
+                    _LOGGER.warning("Learning restoration failed for removed system %s: %s", entry_id, err)
+                    ir.async_create_issue(
+                        self.hass, DOMAIN, f"learning_recovery:{entry_id}",
+                        is_fixable=False, is_persistent=True, severity=ir.IssueSeverity.WARNING,
+                        translation_key="learning_recovery",
+                        translation_placeholders={"switches": ", ".join(remaining), "reason": str(err)},
+                    )
+            updated = deepcopy(self.data)
+            if session and session["entry_id"] == entry_id:
+                updated["session"] = None
+            updated["entries"].pop(entry_id, None)
+            await self.store.async_save(updated)
+            self.data = updated
+            if session and session["entry_id"] == entry_id:
+                self.stop()

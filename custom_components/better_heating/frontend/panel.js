@@ -114,6 +114,7 @@ class BetterHeatingPanel extends HTMLElement {
       this.dispatchEvent(new Event("hass-toggle-menu", { bubbles: true, composed: true }));
     });
     this._tabs = ["dashboard", "details", "health", "calibration", "settings"];
+    this._healthSelections = new Map();
     this._activeTab = "dashboard";
     this._handleHash = () => {
       if (typeof window !== "undefined" && window.location.hash === "#system-health") {
@@ -319,7 +320,7 @@ class BetterHeatingPanel extends HTMLElement {
         controls.append(unit);
         const master = document.createElement("select");
         master.setAttribute("aria-label", `${category} master sensor`);
-        for (const reading of readings.filter((item) => !item.error)) {
+        for (const reading of readings.filter((item) => !item.error && session.decisions[item.entity_id] !== "ignored")) {
           const option = element(master, "option", reading.name);
           option.value = reading.entity_id;
         }
@@ -500,24 +501,24 @@ class BetterHeatingPanel extends HTMLElement {
         for (const item of items) {
           this.reading(sourceCard, item.purpose, item.entityId, item.entity, item.key);
         }
-        const weatherIds = outdoor.weather;
-        for (const purpose of ["temperature", "humidity", "pressure", "wind_speed"]) {
-          const usable = outdoor[purpose].some((id) => {
-            const value = this._hass.states[id]?.state;
-            return value != null && value !== "" && Number.isFinite(Number(value));
-          });
-          if (usable) continue;
-          const weatherId = weatherIds.find((id) => {
-            const state = this._hass.states[id];
-            const value = state?.attributes?.[purpose];
-            return state && !["unknown", "unavailable"].includes(state.state) &&
-              value != null && value !== "" && Number.isFinite(Number(value));
-          });
-          if (weatherId) {
-            const sourceCard = this.card(outdoorCard, "Weather fallback", "source-card");
-            this.reading(sourceCard, `outdoor ${purpose.replaceAll("_", " ")} (fallback)`,
-              weatherId, entities.get(weatherId), `outdoor_${purpose}`);
-          }
+      }
+      const weatherIds = outdoor.weather;
+      for (const purpose of ["temperature", "humidity", "pressure", "wind_speed"]) {
+        const usable = outdoor[purpose].some((id) => {
+          const value = this._hass.states[id]?.state;
+          return value != null && value !== "" && Number.isFinite(Number(value));
+        });
+        if (usable) continue;
+        const weatherId = weatherIds.find((id) => {
+          const state = this._hass.states[id];
+          const value = state?.attributes?.[purpose];
+          return state && !["unknown", "unavailable"].includes(state.state) &&
+            value != null && value !== "" && Number.isFinite(Number(value));
+        });
+        if (weatherId) {
+          const sourceCard = this.card(outdoorCard, "Weather fallback", "source-card");
+          this.reading(sourceCard, `outdoor ${purpose.replaceAll("_", " ")} (fallback)`,
+            weatherId, entities.get(weatherId), `outdoor_${purpose}`);
         }
       }
       if (!outdoorGroups.size && !weatherIds.length) this.paragraph(outdoorCard, "No outdoor entities selected.", true);
@@ -614,6 +615,10 @@ class BetterHeatingPanel extends HTMLElement {
       return;
     }
     const warnings = Object.values(this.data.health).flat();
+    const activeIds = new Set(warnings.filter((item) => item.action === "area_sensor").map((item) => item.id));
+    for (const id of this._healthSelections.keys()) {
+      if (!activeIds.has(id)) this._healthSelections.delete(id);
+    }
     if (!warnings.length) {
       this.paragraph(root, "No system health warnings or hints.");
       return;
@@ -631,12 +636,16 @@ class BetterHeatingPanel extends HTMLElement {
           option.textContent = `${candidate.name} (${candidate.entity_id})`;
           select.append(option);
         }
+        const selected = this._healthSelections.get(warning.id);
+        if (warning.fix.candidates.some((candidate) => candidate.entity_id === selected)) select.value = selected;
+        else this._healthSelections.delete(warning.id);
+        select.addEventListener("change", () => this._healthSelections.set(warning.id, select.value));
         card.append(select);
         const button = document.createElement("button");
         button.type = "button";
         button.textContent = "Set area sensor";
         button.addEventListener("click", async () => {
-          if (!window.confirm("Set this Home Assistant area's sensor? Other integrations may use this setting.")) return;
+          if (!window.confirm(`Set ${select.value} as the ${warning.fix.category} sensor for ${warning.fix.area_id}? Other integrations may use this setting.`)) return;
           const error = this.shadowRoot.querySelector("#health-error");
           error.textContent = "";
           button.disabled = true;

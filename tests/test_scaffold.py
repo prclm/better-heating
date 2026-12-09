@@ -755,7 +755,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             "sensor.room": SimpleNamespace(state="71.6", attributes={
                 "unit_of_measurement": "°F", "device_class": "temperature",
             }),
-            "number.offset": SimpleNamespace(state="1", last_updated=initial, attributes={
+            "number.offset": SimpleNamespace(state="1", last_updated=initial, last_changed=initial, attributes={
                 "unit_of_measurement": "°C", "min": -50, "max": 50, "step": 0.1,
             }),
         }
@@ -764,6 +764,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((domain, action, blocking), ("number", "set_value", True))
             states["number.offset"].state = str(data["value"])
             states["number.offset"].last_updated += timedelta(seconds=1)
+            states["number.offset"].last_changed += timedelta(seconds=1)
         self.hass.services = SimpleNamespace(async_call=AsyncMock(side_effect=service))
         await self.integration.async_setup_entry(self.hass, entry)
         manager = self.hass.data["better_heating"]["calibration"]
@@ -779,9 +780,13 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             await manager.apply_automatic("one", "sensor.room", {**proposal, "current": 0})
         self.hass.services.async_call.assert_not_called()
         states["number.offset"].state = "2"
+        self.assertIn("repeat the measurement", manager.view("one")["session"]["results"][0]["automatic"]["error"])
         with self.assertRaisesRegex(ValueError, "changed"):
             await manager.apply_automatic("one", "sensor.room", proposal)
         states["number.offset"].state = "1"
+        states["number.offset"].last_changed += timedelta(seconds=1)
+        self.assertIn("repeat the measurement", manager.view("one")["session"]["results"][0]["automatic"]["error"])
+        states["number.offset"].last_changed = initial
         await manager.apply_automatic("one", "sensor.room", proposal)
         self.assertEqual(manager.view("one")["session"]["decisions"]["sensor.room"], "applied")
         with self.assertRaisesRegex(ValueError, "already attempted"):
@@ -793,6 +798,12 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.set_reference("one", "temperature", "manual", reference=20, unit="°C")
         self.registry.devices["airguard"].model_id = "other"
         self.assertNotIn("automatic", manager.view("one")["session"]["results"][0])
+        for supported in ("SNZB-02B", "SNZB-02D", "SNZB-02DR2", "SNZB-02P", "SNZB-02WD"):
+            self.registry.devices["airguard"].model_id = supported
+            self.assertIn("automatic", manager.view("one")["session"]["results"][0])
+        for unsupported in ("SNZB-02M", "SNZB-02UL", "other"):
+            self.registry.devices["airguard"].model_id = unsupported
+            self.assertNotIn("automatic", manager.view("one")["session"]["results"][0])
         self.registry.devices["airguard"].model_id = "SNZB-02DR2"
         states["number.offset"].attributes["min"] = 0
         self.assertIn("range or step", manager.view("one")["session"]["results"][0]["automatic"]["error"])
@@ -818,7 +829,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             states["number.offset"].state = "0"
         self.hass.services.async_call.reset_mock()
         with patch.object(manager.store, "async_save", side_effect=change_during_save):
-            with self.assertRaisesRegex(ValueError, "changed before the write"):
+            with self.assertRaisesRegex(ValueError, "changed"):
                 await manager.apply_automatic("one", "sensor.room", proposal)
         self.hass.services.async_call.assert_not_called()
         await manager.cancel("one")
@@ -840,6 +851,69 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.apply_automatic("one", "sensor.room", proposal)
         self.assertEqual(manager.view("one")["session"]["decisions"]["sensor.room"], "applied")
         await manager.cancel("one")
+
+    async def test_ignored_sensor_is_excluded_from_comparisons(self):
+        from datetime import timedelta
+
+        model = {"name": "House", "generators": [], "circuits": [],
+                 "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="room", name="Room")]
+        states = {}
+        for name, value in (("one", "20"), ("two", "22"), ("bad", "90")):
+            entity_id = f"sensor.{name}"
+            self.entities[entity_id] = SimpleNamespace(
+                entity_id=entity_id, platform="mqtt", domain="sensor", area_id="room", device_id=None,
+                name=name, original_name=None, disabled_by=None, unique_id=name, device_class="temperature",
+            )
+            states[entity_id] = SimpleNamespace(state=value, attributes={
+                "unit_of_measurement": "°C", "device_class": "temperature",
+            })
+        self.hass.states.get = states.get
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        session_module = importlib.import_module(manager.__class__.__module__)
+        await manager.prepare("one", list(states))
+        await manager.start_timer("one", (session_module.utc_now() + timedelta(hours=1)).isoformat())
+        await manager.capture()
+        await manager.decide("one", "sensor.bad", "ignored")
+        await manager.set_reference("one", "temperature", "mean")
+        session = manager.view("one")["session"]
+        self.assertEqual({item["entity_id"] for item in session["results"]}, {"sensor.one", "sensor.two"})
+        self.assertTrue(all(item["target"] == 21 for item in session["results"]))
+        self.assertEqual(session["decisions"]["sensor.bad"], "ignored")
+        with self.assertRaisesRegex(ValueError, "master"):
+            await manager.set_reference("one", "temperature", "master", master="sensor.bad")
+        await manager.decide("one", "sensor.one", "ignored")
+        self.assertEqual(manager.view("one")["session"]["results"], [])
+        self.assertEqual(len(await manager.finish("one")), 1)
+
+    async def test_removing_entry_retains_learning_recovery_issue(self):
+        import asyncio
+
+        model = {"name": "House", "generators": [], "circuits": [],
+                 "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}]}
+        first, second = self.entry("one", model), self.entry("two", model)
+        self.entries = [first, second]
+        await self.integration.async_setup_entry(self.hass, first)
+        await self.integration.async_setup_entry(self.hass, second)
+        manager = self.hass.data["better_heating"]["calibration"]
+        manager.data["entries"]["one"] = {"groups": {"z:room:temperature": {"interval": 30}}}
+        manager.data["session"] = {"entry_id": "one", "phase": "preparation", "learning_switches": [
+            {"entity_id": "switch.paused", "status": "paused", "original": "off"},
+        ]}
+        await manager.lock.acquire()
+        removal = asyncio.create_task(self.integration.async_remove_entry(self.hass, first))
+        await asyncio.sleep(0)
+        self.assertFalse(removal.done())
+        manager.lock.release()
+        await removal
+        self.assertIsNone(manager.data["session"])
+        self.assertNotIn("one", manager.data["entries"])
+        issue = self.issues[("better_heating", "learning_recovery:one")]
+        self.assertTrue(issue["is_persistent"])
+        self.assertIn("switch.paused (previously off)", issue["translation_placeholders"]["switches"])
 
     async def test_learning_pause_is_restored_and_user_changes_are_not_overwritten(self):
         from datetime import datetime, timedelta, timezone

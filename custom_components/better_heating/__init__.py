@@ -303,10 +303,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
             manager = CalibrationManager(hass, lambda _entry_id: None)
             await manager.load()
     if manager is not None:
-        if (manager.data.get("session") or {}).get("entry_id") == entry.entry_id:
-            await manager.cancel(entry.entry_id)
-        if manager.data["entries"].pop(entry.entry_id, None) is not None:
-            await manager.store.async_save(manager.data)
+        await manager.remove_entry(entry.entry_id)
         if temporary_manager:
             manager.stop()
     health = runtime.get("health")

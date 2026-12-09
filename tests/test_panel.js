@@ -136,6 +136,21 @@ test("uses weather only when no selected standalone sensor is available", () => 
   panel._hass.states["sensor.outside"].state = "unavailable";
   panel.render();
   assert.match(content.textContent, /outdoor temperature \(fallback\): 6 °C/);
+  panel.data.systems[0].model.outdoor = { weather: ["weather.home"] };
+  panel.render();
+  assert.match(content.textContent, /outdoor temperature \(fallback\): 6 °C/);
+  panel.data.systems[0].model.outdoor = {
+    temperature: ["sensor.outside"], humidity: ["sensor.other"], weather: ["weather.home"],
+  };
+  panel.data.entities.push(
+    { entity_id: "sensor.outside", platform: "one" },
+    { entity_id: "sensor.other", platform: "two" },
+  );
+  panel.render();
+  assert.equal((content.textContent.match(/outdoor temperature \(fallback\): 6 °C/g) || []).length, 1);
+  panel.data.systems[0].model.outdoor = {};
+  panel.render();
+  assert.match(content.textContent, /No outdoor entities selected/);
 });
 
 test("shows calibration corrections and sends explicit per-sensor decisions", async () => {
@@ -189,21 +204,30 @@ test("confirms and sends an explicitly selected area sensor fix", async () => {
   const calls = [];
   panel.data = { health: { one: [{
     id: "issue", entry_id: "one", message: "Missing sensor", action: "area_sensor",
-    fix: { area_id: "room", category: "temperature", candidates: [{ entity_id: "sensor.room", name: "Room" }] },
+    fix: { area_id: "room", category: "temperature", candidates: [
+      { entity_id: "sensor.room", name: "Room" }, { entity_id: "sensor.other", name: "Other" },
+    ] },
   }] } };
   panel._hass = { callWS: async (message) => { calls.push(message); return { one: [] }; } };
   const originalWindow = global.window;
-  global.window = { confirm: () => true };
+  let confirmation;
+  global.window = { confirm: (message) => { confirmation = message; return true; } };
   try {
     panel.renderHealth();
     const root = panel.shadowRoot.querySelector("#health-content");
     const allElements = (element) => [element, ...element.children.flatMap(allElements)];
-    allElements(root).find((element) => element.tagName === "select").value = "sensor.room";
+    let select = allElements(root).find((element) => element.tagName === "select");
+    select.value = "sensor.other";
+    select.listeners.change({ target: select });
+    panel.renderHealth();
+    select = allElements(root).find((element) => element.tagName === "select");
+    assert.equal(select.value, "sensor.other");
     allElements(root).find((element) => element.textContent === "Set area sensor").click();
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(calls[0], {
-      type: "better_heating/fix_health", entry_id: "one", issue_id: "issue", entity_id: "sensor.room",
+      type: "better_heating/fix_health", entry_id: "one", issue_id: "issue", entity_id: "sensor.other",
     });
+    assert.match(confirmation, /sensor.other/);
     assert.match(root.textContent, /No system health warnings/);
   } finally {
     global.window = originalWindow;
