@@ -12,7 +12,7 @@
       },
       "menu": {
         "title": "Configure your heating system",
-        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
+        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nBSB-LAN data groups: {bsb_lan}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
         "data": {"action": "Next step"}
       },
       "outdoor": {
@@ -23,6 +23,11 @@
           "temperature": "Temperature sensors with the temperature device class, or weather entities that expose temperature. An identifiable BSB-LAN outdoor sensor is preselected as a suggestion.",
           "humidity": "Humidity sensors with the humidity device class, or weather entities that expose humidity."
         }
+      },
+      "bsb_lan": {
+        "title": "BSB-LAN data groups",
+        "description": "Choose a detected BSB-LAN controller and related parameter groups to include. Nothing is selected by default. This configures data selection only; no controller writes are performed. Control groups are individually opt-in and remain inactive until control support is implemented.",
+        "data": {"controller_id": "BSB-LAN controller", "groups": "Parameter groups"}
       },
       "choose": {
         "title": "Add or edit",
@@ -85,7 +90,7 @@
       },
       "menu": {
         "title": "Configure your heating system",
-        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
+        "description": "**{system}**\n\nOutdoor conditions: {outdoor}\n\nBSB-LAN data groups: {bsb_lan}\n\nGenerators: {generators}\n\nHeating circuits: {circuits}\n\nHeating zones: {zones}\n\nAdd and edit items, then review the complete system.",
         "data": {"action": "Next step"}
       },
       "choose": {
@@ -132,6 +137,11 @@
           "temperature": "Temperature sensors with the temperature device class, or weather entities that expose temperature. An identifiable BSB-LAN outdoor sensor is preselected as a suggestion.",
           "humidity": "Humidity sensors with the humidity device class, or weather entities that expose humidity."
         }
+      },
+      "bsb_lan": {
+        "title": "BSB-LAN data groups",
+        "description": "Choose a detected BSB-LAN controller and related parameter groups to include. Nothing is selected by default. This configures data selection only; no controller writes are performed. Control groups are individually opt-in and remain inactive until control support is implemented.",
+        "data": {"controller_id": "BSB-LAN controller", "groups": "Parameter groups"}
       },
       "confirm": {
         "title": "Review your heating system",

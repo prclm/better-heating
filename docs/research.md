@@ -49,6 +49,7 @@ Source: <https://www.youtube.com/watch?v=DC5MAw6Ny0M>. Presenter states he is no
 ## Further research to keep open
 
 - What BSB-LAN exposes to Home Assistant (device/entity metadata, parameters, MQTT discovery) and what can be detected reliably.
+- BSB-LAN onboarding has optional parameter groups for the generator, outdoor conditions, HK1/HK2, DHW, solar and buffer. All groups, including analysis and control groups, start deselected; users select groups rather than individual parameters. The selected controller and groups are saved as configuration intent. Home Assistant's BSB-LAN integration remains responsible for creating MQTT-backed entities; matching group selections to actual entities and recording history belongs to the read-only observation MVP. No controller writes are performed by onboarding.
 - Existing Home Assistant integrations and blueprints for boiler/heat-pump optimisation.
 - Generator control strategies: weather compensation, room-influence, modulation, anti-cycling.
 - Learning approaches suited to few data points (simple models first).

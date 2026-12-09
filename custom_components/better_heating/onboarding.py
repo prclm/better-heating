@@ -4,6 +4,30 @@ import re
 
 from homeassistant.helpers import area_registry, device_registry, entity_registry
 
+from .bsb_lan_presets import PARAMETER_IDS
+
+
+_BSB_PARAMETER_RE = re.compile(r"(?<!\d)(\d{3,5})(?!\d)")
+_BSB_MARKERS = ("bsb-lan", "bsblan")
+
+
+def _contains_bsb_parameter(value):
+    """Return whether text contains a parameter number from the BSB-LAN catalog."""
+    return any(int(match.group(1)) in PARAMETER_IDS for match in _BSB_PARAMETER_RE.finditer(value or ""))
+
+
+def _device_identifies_bsblan(device):
+    """Recognize BSB-LAN MQTT device metadata without matching generic MQTT devices."""
+    identity = " ".join(
+        (
+            getattr(device, "name", "") or "",
+            getattr(device, "manufacturer", "") or "",
+            getattr(device, "model", "") or "",
+            *(str(value) for _, value in getattr(device, "identifiers", ())),
+        )
+    ).casefold()
+    return any(marker in identity for marker in _BSB_MARKERS)
+
 
 def discover_areas(hass):
     """Return areas and supported source entities, including unassigned sources."""
@@ -143,10 +167,11 @@ def discover_entities(hass):
 
 
 def discover_bsblan(hass):
-    """Find BSB-LAN controllers and circuit devices in the device registry."""
+    """Find BSB-LAN Core devices and identifiable BSB-LAN MQTT devices."""
     registry = device_registry.async_get(hass)
     controllers = []
     circuits = []
+    controller_ids = set()
     for entry in hass.config_entries.async_entries("bsblan"):
         devices = list(device_registry.async_entries_for_config_entry(registry, entry.entry_id))
         devices += list(device_registry.async_child_entries_for_config_entry(registry, entry.entry_id))
@@ -158,13 +183,43 @@ def discover_bsblan(hass):
                 if match:
                     circuits.append({
                         "id": device.id,
-                        "name": f'{entry.title}: {device.name_by_user or device.name or f"Heating circuit {match.group(2)}"}',
+                        "name": f'{entry.title}: {device.name_by_user or device.name or f"Heating circuit {match.group(2)}"} (Core)',
                         "entry_id": entry.entry_id,
+                        "source_type": "core",
                     })
                 elif not identifier.endswith("-water-heater"):
+                    controller_ids.add(device.id)
                     controllers.append({
                         "id": device.id,
-                        "name": f'{entry.title}: {device.name_by_user or device.name or "BSB-LAN controller"}',
+                        "name": f'{entry.title}: {device.name_by_user or device.name or "BSB-LAN controller"} (Core)',
                         "entry_id": entry.entry_id,
+                        "source_type": "core",
                     })
+    entities = entity_registry.async_get(hass).entities.values()
+    mqtt_devices = {}
+    for entity in entities:
+        if entity.platform != "mqtt":
+            continue
+        parameter_match = _contains_bsb_parameter(
+            " ".join((
+                getattr(entity, "unique_id", ""),
+                entity.entity_id,
+                getattr(entity, "name", "") or "",
+            ))
+        )
+        device = registry.async_get(entity.device_id) if entity.device_id else None
+        if not parameter_match and not (device and _device_identifies_bsblan(device)):
+            continue
+        if device and device.id in controller_ids:
+            continue
+        if not device:
+            continue
+        mqtt_devices[device.id] = device
+    for device in mqtt_devices.values():
+        controllers.append({
+            "id": device.id,
+            "name": f'{device.name_by_user or device.name or "BSB-LAN controller"} (MQTT)',
+            "entry_id": "",
+            "source_type": "mqtt",
+        })
     return controllers, circuits

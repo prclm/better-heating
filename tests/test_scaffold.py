@@ -229,6 +229,57 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             6,
         )
 
+    async def test_bsb_lan_group_selection_is_optional_and_stored(self):
+        flow = self.flow_module.BetterHeatingConfigFlow()
+        flow.hass = self.hass
+        flow._initialize()
+        self.assertEqual(flow.model["bsb_lan"], {"controller_id": "", "groups": []})
+        with patch.object(
+            self.flow_module,
+            "discover_bsblan",
+            return_value=(
+                [{"id": "controller-id", "name": "Boiler controller"}],
+                [],
+            ),
+        ):
+            form = await flow.async_step_bsb_lan()
+            self.assertEqual(form["step_id"], "bsb_lan")
+            schema = form["data_schema"]
+            group_choices = schema["groups"]["options"]
+            self.assertTrue(any(option["value"] == "hk2_observe" for option in group_choices))
+            self.assertTrue(any(option["value"] == "dhw_observe" for option in group_choices))
+            self.assertEqual(
+                [option["value"] for option in schema["controller_id"]["options"] if option["value"]],
+                ["controller-id"],
+            )
+            await flow.async_step_bsb_lan({
+                "controller_id": "controller-id",
+                "groups": ["generator_observe", "hk1_analysis"],
+            })
+        self.assertEqual(flow.model["bsb_lan"], {
+            "controller_id": "controller-id",
+            "groups": ["generator_observe", "hk1_analysis"],
+        })
+
+    async def test_bsb_lan_catalog_groups_default_disabled_and_exclude_service_parameters(self):
+        catalog = importlib.import_module(f"{PACKAGE}.bsb_lan_presets")
+        self.assertEqual(len({group.id for group in catalog.PARAMETER_GROUPS}), len(catalog.PARAMETER_GROUPS))
+        self.assertTrue(all(not group.default_enabled for group in catalog.PARAMETER_GROUPS))
+        self.assertTrue(all(not group.writable or group.kind == "control" for group in catalog.PARAMETER_GROUPS))
+        parameters = {parameter for group in catalog.PARAMETER_GROUPS for parameter in group.parameters}
+        self.assertTrue(parameters.isdisjoint(catalog.EXCLUDED_PARAMETERS))
+        self.assertEqual(
+            catalog.detect_components({8000, 8001, 8830}),
+            {"hk1", "hk2", "dhw"},
+        )
+        self.assertEqual(
+            {group.id for group in catalog.groups_for_components({"hk1"})},
+            {
+                "hk1_observe", "hk1_analysis", "hk1_mode_control", "hk1_setpoint_control",
+                "hk1_curve_control", "hk1_flow_limit_control", "hk1_external_room",
+            },
+        )
+
     async def test_incomplete_models_and_unlinked_items_are_saved(self):
         flow = self.flow_module.BetterHeatingConfigFlow()
         flow.hass = self.hass
@@ -274,6 +325,49 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         controllers, circuits = self.integration.discover_bsblan(self.hass)
         self.assertEqual([device["id"] for device in controllers], ["controller"])
         self.assertEqual([device["id"] for device in circuits], ["circuit"])
+
+    async def test_discovery_recognizes_bsblan_mqtt_entities_and_not_generic_mqtt(self):
+        self.registry.devices = {
+            "mqtt-controller": SimpleNamespace(
+                id="mqtt-controller",
+                name="BSB-LAN Boiler",
+                name_by_user=None,
+                manufacturer="BSB-LAN",
+                model="MQTT",
+                identifiers={("mqtt", "boiler")},
+            ),
+            "generic": SimpleNamespace(
+                id="generic",
+                name="MQTT device",
+                name_by_user=None,
+                manufacturer="Acme",
+                model="Sensor",
+                identifiers={("mqtt", "generic")},
+            ),
+        }
+        self.entities.update({
+            "bsb-param": SimpleNamespace(
+                entity_id="sensor.boiler_8310",
+                platform="mqtt",
+                domain="sensor",
+                device_id="mqtt-controller",
+                unique_id="S8310_0",
+                name="Boiler temperature",
+            ),
+            "generic-mqtt": SimpleNamespace(
+                entity_id="sensor.generic",
+                platform="mqtt",
+                domain="sensor",
+                device_id="generic",
+                unique_id="temperature",
+                name="Temperature",
+            ),
+        })
+        controllers, _ = self.integration.discover_bsblan(self.hass)
+        self.assertEqual(
+            [(device["id"], device["source_type"]) for device in controllers],
+            [("mqtt-controller", "mqtt")],
+        )
 
     async def test_zone_discovery_is_area_filtered_and_suggestions_are_ranked(self):
         self.areas = [SimpleNamespace(id="bedroom", name="Bedroom"), SimpleNamespace(id="living", name="Living")]
