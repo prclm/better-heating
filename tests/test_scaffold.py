@@ -752,7 +752,8 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             )
         initial = datetime(2026, 1, 1, tzinfo=timezone.utc)
         states = {
-            "sensor.room": SimpleNamespace(state="71.6", attributes={
+            "sensor.room": SimpleNamespace(state="71.6", last_changed=initial,
+                                           last_reported=initial + timedelta(seconds=1), attributes={
                 "unit_of_measurement": "°F", "device_class": "temperature",
             }),
             "number.offset": SimpleNamespace(state="1", last_updated=initial, last_changed=initial, attributes={
@@ -770,6 +771,21 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         manager = self.hass.data["better_heating"]["calibration"]
         await manager.prepare("one", ["sensor.room"])
         await manager.start_timer("one", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        states["number.offset"].last_changed = initial + timedelta(seconds=1)
+        await manager.capture()
+        await manager.set_reference("one", "temperature", "manual", reference=20, unit="°C")
+        self.assertIn("not reported since", manager.view("one")["session"]["results"][0]["automatic"]["error"])
+        with self.assertRaisesRegex(ValueError, "not reported since"):
+            await manager.apply_automatic("one", "sensor.room", {})
+        self.hass.services.async_call.assert_not_called()
+        del states["sensor.room"].last_reported
+        await manager.start_timer("one", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+        await manager.capture()
+        await manager.set_reference("one", "temperature", "manual", reference=20, unit="°C")
+        self.assertIn("not reported since", manager.view("one")["session"]["results"][0]["automatic"]["error"])
+        states["number.offset"].last_changed = initial + timedelta(seconds=2)
+        states["sensor.room"].last_reported = initial + timedelta(seconds=3)
+        await manager.start_timer("one", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
         await manager.capture()
         await manager.set_reference("one", "temperature", "manual", reference=20, unit="°C")
         result = manager.view("one")["session"]["results"][0]
@@ -786,12 +802,16 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         states["number.offset"].state = "1"
         states["number.offset"].last_changed += timedelta(seconds=1)
         self.assertIn("repeat the measurement", manager.view("one")["session"]["results"][0]["automatic"]["error"])
-        states["number.offset"].last_changed = initial
+        states["number.offset"].last_changed = initial + timedelta(seconds=2)
+        states["sensor.room"].last_changed += timedelta(seconds=1)
+        self.assertIn("Sensor reading changed", manager.view("one")["session"]["results"][0]["automatic"]["error"])
+        states["sensor.room"].last_changed = initial
         await manager.apply_automatic("one", "sensor.room", proposal)
         self.assertEqual(manager.view("one")["session"]["decisions"]["sensor.room"], "applied")
         with self.assertRaisesRegex(ValueError, "already attempted"):
             await manager.apply_automatic("one", "sensor.room", proposal)
         self.assertEqual(await manager.finish("one"), [])
+        states["sensor.room"].last_reported = initial + timedelta(seconds=4)
         await manager.prepare("one", ["sensor.room"])
         await manager.start_timer("one", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
         await manager.capture()

@@ -198,6 +198,11 @@ class CalibrationManager:
                 or baseline["state"] != state.state
                 or baseline["last_changed"] != state.last_changed.isoformat()):
             raise ValueError("Calibration offset changed or was unavailable at measurement; repeat the measurement.")
+        if not baseline.get("sensor_last_changed"):
+            raise ValueError("Sensor has not reported since the offset changed; repeat the measurement after a fresh report.")
+        sensor = self.hass.states.get(entity_id)
+        if not sensor or sensor.last_changed.isoformat() != baseline["sensor_last_changed"]:
+            raise ValueError("Sensor reading changed; repeat the measurement before writing.")
         try:
             current = float(state.state)
             minimum = float(state.attributes["min"])
@@ -423,9 +428,16 @@ class CalibrationManager:
                 target = self._automatic_mapping(updated["session"], reading["entity_id"])
                 state = self.hass.states.get(target) if target else None
                 if state and state.state not in ("unknown", "unavailable"):
+                    sensor = self.hass.states.get(reading["entity_id"])
+                    reported = getattr(sensor, "last_reported", None)
+                    sensor_changed = getattr(sensor, "last_changed", None)
                     updated["session"]["offset_baselines"][reading["entity_id"]] = {
                         "entity_id": target, "state": state.state,
                         "last_changed": state.last_changed.isoformat(),
+                        "sensor_last_changed": (
+                            sensor_changed.isoformat()
+                            if reported and sensor_changed and reported > state.last_changed else None
+                        ),
                     }
             updated["session"]["phase"] = "results"
             updated["session"]["end"] = None
