@@ -1,4 +1,21 @@
 {
+  "issues": {
+    "system_health": {
+      "title": "Heating system health",
+      "description": "{message}\n\nOpen System Health for more information and resolve the issue in the source integration or run calibration as appropriate.",
+      "fix_flow": {
+        "step": {
+          "init": {
+            "title": "Select an area sensor",
+            "description": "{message}\n\nChoose a sensor to assign to this Home Assistant area. Other integrations may also use this setting.",
+            "data": {"entity_id": "Area sensor"}
+          }
+        },
+        "error": {"not_available": "The issue or selected sensor is no longer available."},
+        "abort": {"not_available": "The issue is no longer available."}
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -17,11 +34,11 @@
       },
       "outdoor": {
         "title": "Outdoor conditions",
-        "description": "Choose system-wide outdoor temperature and humidity sources. BSB-LAN outdoor temperature sensors are suggested when identifiable. Weather entities can provide both values; standalone temperature and humidity sensors are also supported.",
-        "data": {"temperature": "Outdoor temperature", "humidity": "Outdoor humidity"},
+        "description": "Choose outdoor sensors and weather fallback entities. Weather is used for a measurement only when no selected standalone sensor is available. Identifiable BSB-LAN outdoor temperature sensors are suggested.",
+        "data": {"temperature": "Outdoor temperature", "humidity": "Outdoor humidity", "pressure": "Outdoor pressure", "wind_speed": "Wind speed", "weather": "Weather fallback"},
         "data_description": {
-          "temperature": "Temperature sensors with the temperature device class, or weather entities that expose temperature. An identifiable BSB-LAN outdoor sensor is preselected as a suggestion.",
-          "humidity": "Humidity sensors with the humidity device class, or weather entities that expose humidity."
+          "temperature": "Standalone temperature sensors.",
+          "humidity": "Standalone humidity sensors."
         }
       },
       "bsb_lan": {
@@ -56,7 +73,7 @@
       },
       "zone_entities": {
         "title": "Choose zone entities",
-        "description": "Choose one or more entities for each purpose. The searchable entity picker is limited to the selected areas and matching entity classes. Matching entities on linked devices are preselected as suggestions; review or change them. Leave a field empty if the data is not available.",
+        "description": "Choose one or more entities for each purpose. The selected areas' configured temperature and humidity sensors, thermostats, and dew point sensors are suggested. Review or change them. Areas without configured sensors: {missing_area_sensors}.",
         "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"},
         "data_description": {
           "thermostat": "Climate entities in the selected areas.",
@@ -119,7 +136,7 @@
       },
       "zone_entities": {
         "title": "Choose zone entities",
-        "description": "Choose one or more entities for each purpose. The searchable entity picker is limited to the selected areas and matching entity classes. Matching entities on linked devices are preselected as suggestions; review or change them. Leave a field empty if the data is not available.",
+        "description": "Choose one or more entities for each purpose. The selected areas' configured temperature and humidity sensors, thermostats, and dew point sensors are suggested. Review or change them. Areas without configured sensors: {missing_area_sensors}.",
         "data": {"thermostat": "Thermostat", "room_temperature": "Room temperature", "humidity": "Room humidity", "dew_point": "Dew point", "legacy_sources": "Previously selected sources"},
         "data_description": {
           "thermostat": "Climate entities in the selected areas.",
@@ -131,11 +148,11 @@
       },
       "outdoor": {
         "title": "Outdoor conditions",
-        "description": "Choose system-wide outdoor temperature and humidity sources. BSB-LAN outdoor temperature sensors are suggested when identifiable. Weather entities can provide both values; standalone temperature and humidity sensors are also supported.",
-        "data": {"temperature": "Outdoor temperature", "humidity": "Outdoor humidity"},
+        "description": "Choose outdoor sensors and weather fallback entities. Weather is used for a measurement only when no selected standalone sensor is available. Identifiable BSB-LAN outdoor temperature sensors are suggested.",
+        "data": {"temperature": "Outdoor temperature", "humidity": "Outdoor humidity", "pressure": "Outdoor pressure", "wind_speed": "Wind speed", "weather": "Weather fallback"},
         "data_description": {
-          "temperature": "Temperature sensors with the temperature device class, or weather entities that expose temperature. An identifiable BSB-LAN outdoor sensor is preselected as a suggestion.",
-          "humidity": "Humidity sensors with the humidity device class, or weather entities that expose humidity."
+          "temperature": "Standalone temperature sensors.",
+          "humidity": "Standalone humidity sensors."
         }
       },
       "bsb_lan": {

@@ -5,6 +5,7 @@ class Element {
   constructor() {
     this.children = [];
     this.text = "";
+    this.listeners = {};
     this.classList = {
       values: new Set(),
       add(value) { this.values.add(value); },
@@ -19,7 +20,9 @@ class Element {
     return this.text + this.children.map((child) => child.textContent).join("\n");
   }
   append(...children) { this.children.push(...children); }
-  addEventListener() {}
+  addEventListener(name, callback) { this.listeners[name] = callback; }
+  setAttribute(name, value) { this[name] = value; }
+  click() { this.listeners.click?.({ target: this }); }
 }
 
 global.HTMLElement = class extends Element {
@@ -76,7 +79,7 @@ test("shows live source data, missing links and entry-specific settings link", a
   const content = panel.shadowRoot.querySelector("#content");
   assert.match(content.textContent, /outdoor temperature: 2 °C/);
   assert.match(content.textContent, /outdoor temperature: 2 °C/);
-  assert.match(content.textContent, /outdoor humidity: 85 %/);
+  assert.match(content.textContent, /outdoor humidity \(fallback\): 85 %/);
   assert.match(content.textContent, /room temperature: 20 °C/);
   assert.match(content.textContent, /Target temperature: 21 °C/);
   assert.match(content.textContent, /Call for heat: true/);
@@ -93,6 +96,118 @@ test("shows live source data, missing links and entry-specific settings link", a
   panel._started = true;
   await panel.load();
   assert.match(content.textContent, /outdoor temperature: 3 °C/);
+});
+
+test("switches tabs without discarding system details", () => {
+  const panel = new global.Panel();
+  panel.selectTab("details");
+  assert.equal(panel.shadowRoot.querySelector("#tab-details")["aria-selected"], "true");
+  assert.equal(panel.shadowRoot.querySelector("#panel-details").hidden, false);
+  assert.equal(panel.shadowRoot.querySelector("#panel-dashboard").hidden, true);
+  panel.selectTab("health");
+  assert.equal(panel.shadowRoot.querySelector("#panel-details").hidden, true);
+  assert.equal(panel.shadowRoot.querySelector("#panel-health").hidden, false);
+});
+
+test("uses weather only when no selected standalone sensor is available", () => {
+  const panel = new global.Panel();
+  panel._hass = {
+    config: { unit_system: { temperature: "°C" } },
+    states: {
+      "sensor.outside": { state: "2", attributes: { unit_of_measurement: "°C" } },
+      "weather.home": { state: "cloudy", attributes: {
+        temperature: 6, humidity: 80, pressure: 1012, pressure_unit: "hPa",
+      } },
+    },
+  };
+  panel.data = {
+    systems: [{ entry_id: "one", title: "Home", model: {
+      name: "Home", generators: [], circuits: [], zones: [],
+      outdoor: { temperature: ["sensor.outside"], humidity: [], pressure: [], weather: ["weather.home"] },
+    } }],
+    areas: [], unassigned_sources: [], controllers: [], circuits: [], zone_devices: [],
+    entities: [{ entity_id: "weather.home", domain: "weather" }],
+  };
+  panel.render();
+  const content = panel.shadowRoot.querySelector("#content");
+  assert.doesNotMatch(content.textContent, /outdoor temperature \(fallback\)/);
+  assert.match(content.textContent, /outdoor humidity \(fallback\): 80 %/);
+  assert.match(content.textContent, /outdoor pressure \(fallback\): 1012 hPa/);
+  panel._hass.states["sensor.outside"].state = "unavailable";
+  panel.render();
+  assert.match(content.textContent, /outdoor temperature \(fallback\): 6 °C/);
+});
+
+test("shows calibration corrections and sends explicit per-sensor decisions", async () => {
+  const panel = new global.Panel();
+  const calls = [];
+  const state = {
+    busy: false,
+    session: {
+      phase: "results", error: "A learning switch changed during the measurement; review its state.", participants: [], end: null,
+      readings: [{ entity_id: "sensor.room", category: "temperature", name: "Room",
+        value: 21, unit: "°C", error: null }],
+      results: [{ entity_id: "sensor.room", actual: 21, difference: -1, target: 20, unit: "°C",
+        automatic: { entity_id: "number.offset", current: 1, proposed: 0, unit: "°C", last_updated: "now" } }],
+      decisions: {},
+    },
+  };
+  panel._calEntry = "one";
+  panel._hass = { callWS: async (message) => { calls.push(message); return state; } };
+  panel.renderCalibration(state);
+  const root = panel.shadowRoot.querySelector("#cal-content");
+  assert.match(root.textContent, /21 → -1 → 20 °C/);
+  assert.match(root.textContent, /learning switch changed during the measurement/);
+  assert.match(root.textContent, /relative comparison/);
+  assert.match(root.textContent, /Calibration offset: 1 → 0 °C/);
+  const allElements = (element) => [element, ...element.children.flatMap(allElements)];
+  const originalWindow = global.window;
+  global.window = { confirm: () => true };
+  allElements(root).find((element) => element.textContent === "Apply offset").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls[0].action, "apply");
+  assert.equal(calls[0].proposal.proposed, 0);
+  global.window = originalWindow;
+  allElements(root).find((element) => element.textContent === "Applied manually").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls[1].action, "decide");
+  assert.equal(calls[1].decision, "manual");
+  assert.equal(calls[1].entity_id, "sensor.room");
+});
+
+test("renders system health warnings and calibration action", () => {
+  const panel = new global.Panel();
+  panel.data = { health: { one: [{ entry_id: "one", message: "Calibration is due.", action: "calibration" }] } };
+  panel.renderHealth();
+  const content = panel.shadowRoot.querySelector("#health-content");
+  assert.match(content.textContent, /Calibration is due/);
+  assert.match(content.textContent, /Open calibration/);
+});
+
+test("confirms and sends an explicitly selected area sensor fix", async () => {
+  const panel = new global.Panel();
+  const calls = [];
+  panel.data = { health: { one: [{
+    id: "issue", entry_id: "one", message: "Missing sensor", action: "area_sensor",
+    fix: { area_id: "room", category: "temperature", candidates: [{ entity_id: "sensor.room", name: "Room" }] },
+  }] } };
+  panel._hass = { callWS: async (message) => { calls.push(message); return { one: [] }; } };
+  const originalWindow = global.window;
+  global.window = { confirm: () => true };
+  try {
+    panel.renderHealth();
+    const root = panel.shadowRoot.querySelector("#health-content");
+    const allElements = (element) => [element, ...element.children.flatMap(allElements)];
+    allElements(root).find((element) => element.tagName === "select").value = "sensor.room";
+    allElements(root).find((element) => element.textContent === "Set area sensor").click();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls[0], {
+      type: "better_heating/fix_health", entry_id: "one", issue_id: "issue", entity_id: "sensor.room",
+    });
+    assert.match(root.textContent, /No system health warnings/);
+  } finally {
+    global.window = originalWindow;
+  }
 });
 
 test("polls every five seconds and shows spinner and last successful update", async () => {
