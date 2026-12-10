@@ -216,6 +216,27 @@ test("keeps in-progress reference input during live refresh", async () => {
   assert.match(root.textContent, /Another heating system/);
 });
 
+test("shows the captured group mean and offers recalculation", async () => {
+  const panel = new global.Panel();
+  const calls = [];
+  panel._calEntry = "one";
+  panel._hass = { callWS: async (message) => { calls.push(message); return { busy: true }; } };
+  panel.renderCalibration({ busy: false, candidates: [], session: {
+    phase: "live", pause_learning: false, learning_switches: [], reference_errors: {},
+    tolerances: { temperature: 0.1, humidity: 1 }, confirmations: {},
+    references: { temperature: { method: "mean", reference: 21.25, unit: "°C" } },
+    readings: [], results: [],
+  } });
+  const root = panel.shadowRoot.querySelector("#cal-content");
+  assert.match(root.textContent, /Group mean snapshot: 21.25 °C/);
+  const all = (element) => [element, ...element.children.flatMap(all)];
+  all(root).find((item) => item.textContent === "Set reference").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls[0].method, "mean");
+  assert.equal(calls[0].action, "reference_live");
+  assert.equal(calls[0].reference, undefined);
+});
+
 test("renders system health warnings and calibration action", () => {
   const panel = new global.Panel();
   panel.data = { health: { one: [{ entry_id: "one", message: "Calibration is due.", action: "calibration" }] } };
