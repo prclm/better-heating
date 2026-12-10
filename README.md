@@ -41,6 +41,8 @@ Requires Home Assistant 2026.11 or newer.
 3. Go to **Settings > Devices & services > Add integration**, search for **Better Heating**, and complete setup.
 4. Open **Better Heating** in the sidebar.
 
+After updating the integration, restart Home Assistant and reload the browser to load the updated panel.
+
 After installation and restart, you can also use this button to start setup:
 
 [![Add Better Heating to Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=better_heating)

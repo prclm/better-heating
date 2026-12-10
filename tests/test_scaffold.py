@@ -3,6 +3,7 @@
 import importlib
 import importlib.util
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -215,6 +216,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             data={},
             http=SimpleNamespace(async_register_static_paths=AsyncMock()),
             states=SimpleNamespace(get=lambda entity_id: None, async_all=lambda: []),
+            async_add_executor_job=AsyncMock(side_effect=lambda func: func()),
             config_entries=SimpleNamespace(
                 async_entries=lambda domain: [entry for entry in self.entries if entry.domain == domain],
                 async_update_entry=Mock(),
@@ -236,6 +238,15 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             data={"model": model} if model else {}, options={},
             async_on_unload=Mock(), add_update_listener=Mock(return_value=lambda: None),
         )
+
+    async def test_panel_module_version_tracks_frontend_content(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "panel.js"
+            with patch.object(self.integration, "FRONTEND_DIR", Path(directory)):
+                path.write_text("first", encoding="utf-8")
+                first = self.integration._panel_digest()
+                path.write_text("second", encoding="utf-8")
+                self.assertNotEqual(first, self.integration._panel_digest())
 
     async def test_complete_flow_edit_and_multi_entry_lifecycle(self):
         flow = self.flow_module.BetterHeatingConfigFlow()
@@ -277,6 +288,10 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await self.integration.async_setup_entry(self.hass, second)
         self.assertEqual(len(self.registry.devices), 12)
         self.assertEqual(self.register_panel.await_count, 1)
+        self.assertEqual(
+            self.register_panel.await_args.kwargs["module_url"],
+            f'{self.integration.PANEL_STATIC_URL}/panel.js?v=0.1.0-{self.integration._panel_digest()}',
+        )
         self.assertEqual(self.register_command.call_count, 3)
         await self.integration.async_unload_entry(self.hass, first)
         self.remove_panel.assert_not_called()
@@ -1389,6 +1404,10 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             "id": 2, "entry_id": "one", "action": "begin_live",
         })
         self.assertEqual(connection.send_result.call_args.args[1]["session"]["phase"], "live")
+        await self.integration.websocket_calibration(self.hass, connection, {
+            "id": 6, "entry_id": "one", "action": "prepare", "entity_ids": ["sensor.room"],
+        })
+        self.assertIn("Reload the browser", connection.send_error.call_args.args[2])
         await self.integration.websocket_calibration(self.hass, connection, {
             "id": 5, "entry_id": "one", "action": "apply", "entity_id": "sensor.room",
         })
