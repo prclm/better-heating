@@ -338,7 +338,12 @@ class CalibrationManager:
             if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not math.isfinite(tolerance) or tolerance < 0:
                 raise ValueError("Tolerance must be a non-negative finite number")
             readings = snapshot(session["participants"], self.hass.states)
-            results = compare(readings, category, method, reference=reference, unit=unit, master=master)
+            results = compare(readings, category, method, reference=None if method == "mean" else reference,
+                              unit=unit, master=master)
+            if method == "mean":
+                reference = _canonical(category, results[0]["target"], results[0]["unit"])
+                unit = "°C" if category == "temperature" else "%"
+                master = None
             new_reference = {"method": method, "reference": reference, "unit": unit, "master": master}
             updated = deepcopy(self.data)
             active = updated["session"]
@@ -431,6 +436,12 @@ class CalibrationManager:
             if not ref:
                 continue
             try:
+                if ref["method"] == "mean" and ref.get("reference") is None:
+                    target = session["targets"].get(category) if session["references"].get(category) else None
+                    if target is None:
+                        initial = compare(active["readings"], category, "mean")
+                        target = _canonical(category, initial[0]["target"], initial[0]["unit"])
+                    ref.update(reference=target, unit="°C" if category == "temperature" else "%", master=None)
                 results = compare(active["readings"], category, **ref)
             except ValueError as err:
                 active["reference_errors"][category] = str(err)

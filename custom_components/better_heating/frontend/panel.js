@@ -300,6 +300,9 @@ class BetterHeatingPanel extends HTMLElement {
       element(root, "h3", category === "temperature" ? "Temperature" : "Humidity");
       const readings = session.readings.filter((item) => item.category === category);
       const ref = session.references[category] || {};
+      if (ref.method === "mean" && ref.reference != null) {
+        element(root, "p", `Group mean snapshot: ${Number(ref.reference.toFixed(2))} ${ref.unit}. Set the reference again to recalculate.`, "hint");
+      }
       this._calDrafts ||= {};
       const draft = this._calDrafts[category] ||= {
         method: ref.method || "manual", reference: ref.reference ?? "", unit: ref.unit || (category === "temperature" ? "°C" : "%"),

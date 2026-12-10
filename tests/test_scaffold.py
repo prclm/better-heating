@@ -729,6 +729,90 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("last", reloaded.group("one", "z", "one", "temperature"))
         self.assertNotIn("last", reloaded.group("one", "z", "two", "temperature"))
 
+    async def test_live_mean_reference_is_a_persisted_snapshot(self):
+        from copy import deepcopy
+
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one", "two"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [
+            SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one",
+                            humidity_entity_id="sensor.humidity_one"),
+            SimpleNamespace(id="two", name="Two", temperature_entity_id="sensor.two",
+                            humidity_entity_id="sensor.humidity_two"),
+        ]
+        states = {
+            "sensor.one": SimpleNamespace(state="20", attributes={"unit_of_measurement": "°C"}),
+            "sensor.two": SimpleNamespace(state="71.6", attributes={"unit_of_measurement": "°F"}),
+            "sensor.humidity_one": SimpleNamespace(state="40", attributes={"unit_of_measurement": "%"}),
+            "sensor.humidity_two": SimpleNamespace(state="50", attributes={"unit_of_measurement": "%"}),
+            "sensor.extra": SimpleNamespace(state="30", attributes={
+                "unit_of_measurement": "°C", "device_class": "temperature",
+            }),
+        }
+        self.hass.states.get = states.get
+        self.hass.states.async_all = lambda: [
+            SimpleNamespace(entity_id="sensor.extra", name="Extra", **vars(states["sensor.extra"])),
+        ]
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        original_save = manager.store.async_save
+        async def save_copy(data):
+            await original_save(deepcopy(data))
+        with patch.object(manager.store, "async_save", AsyncMock(side_effect=save_copy)):
+            await manager.begin_live("one", False)
+            await manager.refresh_live("one")
+            self.assertAlmostEqual(manager.view("one")["session"]["targets"]["temperature"], 21)
+            self.assertAlmostEqual(manager.view("one")["session"]["targets"]["humidity"], 45)
+            states["sensor.one"].state = "21"
+            states["sensor.humidity_one"].state = "44"
+            await manager.refresh_live("one")
+            self.assertAlmostEqual(manager.view("one")["session"]["targets"]["temperature"], 21)
+            self.assertAlmostEqual(manager.view("one")["session"]["targets"]["humidity"], 45)
+            await manager.live_participant("one", "sensor.extra", "temperature", True)
+            await manager.live_participant("one", "sensor.two", "temperature", False)
+            states["sensor.humidity_two"].state = "unavailable"
+            await manager.refresh_live("one")
+            self.assertAlmostEqual(manager.view("one")["session"]["targets"]["temperature"], 21)
+            self.assertAlmostEqual(manager.view("one")["session"]["targets"]["humidity"], 45)
+            restarted = self.integration.CalibrationManager(self.hass, manager.get_model)
+            await restarted.load()
+            await restarted.refresh_live("one")
+            self.assertAlmostEqual(restarted.view("one")["session"]["targets"]["temperature"], 21)
+            await restarted.live_reference("one", "temperature", "mean", None, "°C", None, 0.1)
+            await restarted.refresh_live("one")
+            self.assertAlmostEqual(restarted.view("one")["session"]["targets"]["temperature"], 25.5)
+            await restarted.live_participant("one", "sensor.extra", "temperature", False)
+            await restarted.refresh_live("one")
+            self.assertAlmostEqual(restarted.view("one")["session"]["targets"]["temperature"], 25.5)
+
+    async def test_live_existing_mean_reference_uses_last_persisted_target(self):
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one", "two"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [
+            SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one"),
+            SimpleNamespace(id="two", name="Two", temperature_entity_id="sensor.two"),
+        ]
+        states = {
+            "sensor.one": SimpleNamespace(state="25", attributes={"unit_of_measurement": "°C"}),
+            "sensor.two": SimpleNamespace(state="unavailable", attributes={"unit_of_measurement": "°C"}),
+        }
+        self.hass.states.get = states.get
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        await manager.begin_live("one", False)
+        session = manager.data["session"]
+        session["references"]["temperature"] = {"method": "mean", "reference": None, "unit": None, "master": None}
+        session["targets"]["temperature"] = 20
+        await manager.refresh_live("one")
+        self.assertEqual(manager.view("one")["session"]["references"]["temperature"]["reference"], 20)
+        self.assertEqual(manager.view("one")["session"]["results"][0]["target"], 20)
+
     async def test_live_single_sensor_requires_explicit_confirmation(self):
         model = {"name": "House", "generators": [], "circuits": [], "zones": [
             {"id": "z", "name": "Room", "area_ids": ["one"]},

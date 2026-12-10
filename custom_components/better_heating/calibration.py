@@ -123,9 +123,12 @@ def compare(readings, category, method, *, reference=None, unit=None, master=Non
             raise ValueError("Select a participating master sensor")
         target = values[index]
     elif method == "mean":
-        if len(values) < 2:
-            raise ValueError("At least two sensors are needed for a mean")
-        target = sum(values) / len(values)
+        if reference is not None:
+            target = _canonical(category, reference, unit)
+        else:
+            if len(values) < 2:
+                raise ValueError("At least two sensors are needed for a mean")
+            target = sum(values) / len(values)
     else:
         raise ValueError("Unsupported reference method")
     return [
