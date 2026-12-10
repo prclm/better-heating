@@ -56,7 +56,7 @@ class BetterHeatingPanel extends HTMLElement {
         .cal-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
         .cal-controls input, .cal-controls select, .cal-controls button { font: inherit; padding: 6px; }
         .cal-row { border-bottom: 1px solid var(--divider-color); padding: 10px 0; }
-        .cal-row label { display: block; }
+        label.cal-row { display: block; }
       </style>
       <header>
         <button type="button" aria-label="Toggle navigation menu">&#9776;</button>
@@ -196,8 +196,9 @@ class BetterHeatingPanel extends HTMLElement {
       });
       if (entryId !== this._calEntry) return;
       this._calibration = state;
-      this.renderCalibration(state);
-      if (action === "finish") {
+      const editing = this.shadowRoot.activeElement?.matches("input[type=number], select");
+      if (action !== "view" || !editing) this.renderCalibration(state);
+      if (action === "finish" || action === "finish_live") {
         const system = this.data?.systems.find((item) => item.entry_id === entryId);
         const names = new Map((system?.model?.zones || []).map((item) => [item.id, item.name]));
         const areas = new Map((this.data?.areas || []).map((item) => [item.id, item.name]));
@@ -208,9 +209,9 @@ class BetterHeatingPanel extends HTMLElement {
       }
     } catch (err) {
       if (entryId === this._calEntry) {
-        error.textContent = `Calibration: ${err.message || err}${action === "prepare"
+        error.textContent = `Calibration: ${err.message || err}${["prepare", "begin_live", "add_live"].includes(action)
           ? " Refresh to review or cancel a partially started session."
-          : action === "apply" ? " Refresh and verify the device before proceeding." : ""}`;
+          : ""}`;
       }
     } finally {
       this._calBusy = false;
@@ -219,9 +220,26 @@ class BetterHeatingPanel extends HTMLElement {
   }
 
   renderCalibration(state) {
+    if (!state.session || state.session.phase === "live" || state.busy) {
+      this.renderLiveCalibration(state);
+      return;
+    }
     const root = this.shadowRoot.querySelector("#cal-content");
     root.textContent = "";
-    const element = (parent, tag, text, className = "") => {
+    const message = document.createElement("p");
+    message.textContent = "An earlier or partially started calibration session must be cancelled before starting live calibration. Learning will be restored where safe.";
+    root.append(message);
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "Cancel previous session";
+    cancel.addEventListener("click", () => this.calibrationAction("cancel"));
+    root.append(cancel);
+  }
+
+  renderLiveCalibration(state) {
+    const root = this.shadowRoot.querySelector("#cal-content");
+    root.textContent = "";
+    const element = (parent, tag, text = "", className = "") => {
       const child = document.createElement(tag);
       child.textContent = text;
       child.className = className;
@@ -234,160 +252,151 @@ class BetterHeatingPanel extends HTMLElement {
       item.addEventListener("click", callback);
       return item;
     };
-    const session = state.session;
     if (state.busy) {
       element(root, "p", "Another heating system has an active calibration session.");
       return;
     }
-    if (!session) {
-      element(root, "h3", "Select sensors");
-      const controls = element(root, "div", "", "cal-controls");
-      const checks = new Map();
-      const setChecked = (items, checked) => items.forEach((item) => { item.checked = checked && !item.disabled; });
-      button(controls, "Select all", () => checks.forEach((items) => setChecked(items, true)));
-      button(controls, "Unselect all", () => checks.forEach((items) => setChecked(items, false)));
-      const system = this.data?.systems.find((item) => item.entry_id === this._calEntry);
-      const areaNames = new Map((this.data?.areas || []).map((area) => [area.id, area.name]));
-      for (const zone of system?.model?.zones || []) {
-        const sensors = state.participants.filter((sensor) =>
-          sensor.associations?.some((association) => association.zone_id === zone.id));
-        if (!sensors.length) continue;
-        element(root, "h4", zone.name);
-        for (const sensor of sensors) {
-          const label = element(root, "label", "", "cal-row");
-          const check = document.createElement("input");
-          check.type = "checkbox";
-          check.disabled = Boolean(sensor.error);
-          const linked = checks.get(sensor.entity_id) || [];
-          linked.push(check);
-          checks.set(sensor.entity_id, linked);
-          check.addEventListener("change", () => setChecked(linked, check.checked));
-          label.append(check);
-          const areas = sensor.associations.filter((item) => item.zone_id === zone.id)
-            .map((item) => areaNames.get(item.area_id) || item.area_id).join(", ");
-          element(label, "span", ` ${sensor.name} (${sensor.entity_id}) · ${areas} · ${sensor.category}${sensor.error ? ` · ${sensor.error}` : ""}`);
-        }
+    const session = state.session;
+    const toggleLabel = element(root, "label", "", "cal-row");
+    const toggle = document.createElement("input");
+    toggle.type = "checkbox";
+    toggle.setAttribute("role", "switch");
+    toggle.checked = Boolean(session);
+    toggleLabel.append(toggle);
+    element(toggleLabel, "span", " Live calibration");
+    const pauseLabel = element(root, "label", "", "cal-row");
+    const pause = document.createElement("input");
+    pause.type = "checkbox";
+    pause.checked = session ? session.pause_learning : Boolean(this._pauseLearning);
+    pause.disabled = Boolean(session);
+    pause.addEventListener("change", () => { this._pauseLearning = pause.checked; });
+    pauseLabel.append(pause);
+    element(pauseLabel, "span", " Pause learning for associated Better Thermostat thermostats");
+    toggle.addEventListener("change", () => {
+      if (toggle.checked) {
+        this._calDrafts = {};
+        this.calibrationAction("begin_live", { pause_learning: pause.checked });
+      } else if (window.confirm("Save confirmed sensors and finish calibration?")) {
+        this.calibrationAction("finish_live");
+      } else if (window.confirm("Cancel calibration without saving?")) {
+        this.calibrationAction("cancel");
+      } else {
+        toggle.checked = true;
       }
-      if (!checks.size) element(root, "p", "No temperature or humidity sensors configured in the areas of these heating zones.");
-      const pauseLabel = element(root, "label", "", "cal-row");
-      const pauseLearning = document.createElement("input");
-      pauseLearning.type = "checkbox";
-      pauseLabel.append(pauseLearning);
-      element(pauseLabel, "span", " Pause learning for associated Better Thermostat thermostats");
-      button(root, "Start preparation", () => this.calibrationAction("prepare", {
-        entity_ids: [...checks].filter(([, items]) => items.some((item) => item.checked)).map(([id]) => id),
-        pause_learning: pauseLearning.checked,
-      }));
+    });
+    if (!session) {
+      element(root, "p", "The temperature and humidity sensors configured in heating-zone areas are included automatically.");
       return;
     }
-    if (session.phase === "preparation" || session.phase === "missed") {
-      if (session.error) element(root, "p", session.error, "error");
-      element(root, "p", `${new Set(session.participants.map((item) => item.entity_id)).size} sensors selected. Gather them together before starting the timer.`);
+    element(root, "p", "Adjust each device manually and wait for its readings to stabilize. A master or mean is a relative comparison and may be inaccurate; a manual reference is only as accurate as its source.", "hint");
+    if (session.learning_switches.some((item) => item.status === "pending")) {
+      element(root, "p", "Learning could not be paused completely. Cancel and restore learning before retrying.", "error");
     }
-    if (session.phase === "waiting") {
-      element(root, "p", `Timer ends ${new Date(session.end).toLocaleString()}. The session remains active if the panel closes.`);
-    }
-    if (["preparation", "missed", "results"].includes(session.phase)) {
+    if (session.learning_changed) element(root, "p", "A learning switch changed during calibration; review its state.", "error");
+    const system = this.data?.systems.find((item) => item.entry_id === this._calEntry);
+    const zones = new Map((system?.model?.zones || []).map((item) => [item.id, item.name]));
+    const areas = new Map((this.data?.areas || []).map((item) => [item.id, item.name]));
+    const canonicalDifference = (result) => result.unit === "°F" ? result.difference * 5 / 9 : result.difference;
+    for (const category of ["temperature", "humidity"]) {
+      element(root, "h3", category === "temperature" ? "Temperature" : "Humidity");
+      const readings = session.readings.filter((item) => item.category === category);
+      const ref = session.references[category] || {};
+      this._calDrafts ||= {};
+      const draft = this._calDrafts[category] ||= {
+        method: ref.method || "manual", reference: ref.reference ?? "", unit: ref.unit || (category === "temperature" ? "°C" : "%"),
+        master: ref.master || "", tolerance: session.tolerances[category],
+      };
       const controls = element(root, "div", "", "cal-controls");
-      const input = document.createElement("input");
-      input.type = "datetime-local";
-      const defaultEnd = new Date(Date.now() + 3600000);
-      input.value = new Date(defaultEnd.getTime() - defaultEnd.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-      input.setAttribute("aria-label", "Calibration timer end");
-      controls.append(input);
-      button(controls, session.phase === "results" ? "Repeat calibration" : "Start calibration", () => {
-        const end = new Date(input.value);
-        if (Number.isNaN(end.getTime())) {
-          this.shadowRoot.querySelector("#cal-error").textContent = "Select a valid timer end time.";
+      const select = (label, values, field) => {
+        const input = document.createElement("select");
+        input.setAttribute("aria-label", `${category} ${label}`);
+        for (const [value, name] of values) {
+          const option = element(input, "option", name);
+          option.value = value;
+        }
+        input.value = draft[field];
+        input.addEventListener("change", () => { draft[field] = input.value; });
+        controls.append(input);
+        return input;
+      };
+      select("reference method", [["manual", "Manual reference"], ["master", "Master sensor"], ["mean", "Group mean"]], "method");
+      const reference = document.createElement("input");
+      reference.type = "number";
+      reference.step = "any";
+      reference.value = draft.reference;
+      reference.setAttribute("aria-label", `${category} reference value`);
+      reference.addEventListener("input", () => { draft.reference = reference.value; });
+      controls.append(reference);
+      select("reference unit", (category === "temperature" ? ["°C", "°F", "K"] : ["%"]).map((x) => [x, x]), "unit");
+      select("master sensor", readings.filter((item) => !item.error).map((item) => [item.entity_id, item.name]), "master");
+      const tolerance = document.createElement("input");
+      tolerance.type = "number";
+      tolerance.min = "0";
+      tolerance.step = "any";
+      tolerance.value = draft.tolerance;
+      tolerance.setAttribute("aria-label", `${category} tolerance (${category === "temperature" ? "°C" : "%"})`);
+      tolerance.addEventListener("input", () => { draft.tolerance = tolerance.value; });
+      controls.append(tolerance);
+      button(controls, "Set reference", () => {
+        if (draft.tolerance === "" || (draft.method === "manual" && draft.reference === "")) {
+          this.shadowRoot.querySelector("#cal-error").textContent = "Enter a reference value and tolerance.";
           return;
         }
-        this.calibrationAction("start", { end: end.toISOString() });
+        const values = { category, method: draft.method, unit: draft.unit, tolerance: Number(draft.tolerance) };
+        if (draft.method === "manual") values.reference = Number(draft.reference);
+        if (draft.method === "master") values.master = draft.master;
+        this.calibrationAction("reference_live", values);
       });
-    }
-    if (session.phase === "results") {
-      if (session.error) element(root, "p", session.error, "error");
-      for (const category of ["temperature", "humidity"]) {
-        const readings = session.readings.filter((item) => item.category === category);
-        if (!readings.length) continue;
-        element(root, "h3", category === "temperature" ? "Temperature" : "Humidity");
-        element(root, "p", "A master or group mean is a relative comparison and may itself be inaccurate. A manual reference is only as accurate as its source.", "hint");
-        element(root, "p", "Ignore unavailable sensors explicitly before comparing; they are excluded from the comparison and leave their areas incomplete.", "hint");
-        const controls = element(root, "div", "", "cal-controls");
-        const method = document.createElement("select");
-        method.setAttribute("aria-label", `${category} reference method`);
-        for (const [value, label] of [["manual", "Manual reference"], ["master", "Master sensor"], ["mean", "Group mean"]]) {
-          const option = element(method, "option", label);
-          option.value = value;
-        }
-        controls.append(method);
-        const reference = document.createElement("input");
-        reference.type = "number";
-        reference.step = "any";
-        reference.setAttribute("aria-label", `${category} reference value`);
-        controls.append(reference);
-        const unit = document.createElement("select");
-        unit.setAttribute("aria-label", `${category} reference unit`);
-        for (const value of category === "humidity" ? ["%"] : ["°C", "°F", "K"]) {
-          const option = element(unit, "option", value);
-          option.value = value;
-        }
-        controls.append(unit);
-        const master = document.createElement("select");
-        master.setAttribute("aria-label", `${category} master sensor`);
-        for (const reading of readings.filter((item) => !item.error && session.decisions[item.entity_id] !== "ignored")) {
-          const option = element(master, "option", reading.name);
-          option.value = reading.entity_id;
-        }
-        controls.append(master);
-        button(controls, "Set reference", () => {
-          const values = { category, method: method.value };
-          if (method.value === "manual") {
-            if (reference.value === "") {
-              this.shadowRoot.querySelector("#cal-error").textContent = "Enter a reference value.";
-              return;
-            }
-            values.reference = Number(reference.value);
-            values.unit = unit.value;
-          } else if (method.value === "master") {
-            values.master = master.value;
-          }
-          this.calibrationAction("reference", values);
-        });
-        element(root, "p", "Actual → correction → target", "hint");
-        for (const reading of readings) {
+      if (session.reference_errors[category]) element(root, "p", session.reference_errors[category], "error");
+      const addControls = element(root, "div", "", "cal-controls");
+      const add = document.createElement("select");
+      add.setAttribute("aria-label", `Add ${category} sensor`);
+      for (const item of (state.candidates || []).filter((item) => item.category === category && !item.disabled
+        && !readings.some((reading) => reading.entity_id === item.entity_id))) {
+        const option = element(add, "option", `${item.name} (${item.entity_id})`);
+        option.value = item.entity_id;
+      }
+      addControls.append(add);
+      button(addControls, "Add sensor", () => {
+        if (add.value) this.calibrationAction("add_live", { entity_id: add.value, category });
+      });
+      const results = new Map(session.results.filter((item) => item.category === category).map((item) => [item.entity_id, item]));
+      const groups = [
+        ["Below reference", []], ["At reference", []], ["Above reference", []], ["Unavailable or no reference", []],
+      ];
+      for (const reading of readings) {
+        const result = results.get(reading.entity_id);
+        const difference = result && canonicalDifference(result);
+        const index = !result ? 3 : Math.abs(difference) <= session.tolerances[category] + 1e-9 ? 1 : difference > 0 ? 0 : 2;
+        groups[index][1].push({ reading, result, difference });
+      }
+      groups[0][1].sort((a, b) => b.difference - a.difference);
+      groups[2][1].sort((a, b) => b.difference - a.difference);
+      for (const [heading, rows] of groups) {
+        element(root, "h4", heading);
+        for (const { reading, result } of rows) {
           const row = element(root, "div", "", "cal-row");
-          const result = !reading.error && session.results.find((item) => item.entity_id === reading.entity_id);
-          const formatted = (number) => Number(number.toFixed(2)).toString();
-          element(row, "p", reading.error
-            ? `${reading.name} (${reading.entity_id}): ${reading.error}`
-            : `${reading.name} (${reading.entity_id}): ${result
-              ? `${formatted(result.actual)} → ${formatted(result.difference)} → ${formatted(result.target)} ${result.unit}`
-              : `${reading.value} ${reading.unit} · select a reference`}`);
-          if (result) {
-            if (result.automatic?.error) {
-              element(row, "p", `Automatic calibration unavailable: ${result.automatic.error}`, "hint");
-            } else if (result.automatic) {
-              const proposal = result.automatic;
-              element(row, "p", `Calibration offset: ${proposal.current} → ${proposal.proposed} ${proposal.unit} (${proposal.entity_id}).`);
-              button(row, "Apply offset", () => {
-                if (!window.confirm(`Write ${proposal.proposed} ${proposal.unit} to ${proposal.entity_id}? Wake the device if necessary. Verify the result on the device.`)) return;
-                this.calibrationAction("apply", { entity_id: reading.entity_id, proposal });
-              });
-            }
-            button(row, "Applied manually", () => this.calibrationAction("decide", { entity_id: reading.entity_id, decision: "manual" }));
-            button(row, "Already correct", () => this.calibrationAction("decide", { entity_id: reading.entity_id, decision: "correct" }));
-          }
-          const ignored = session.decisions[reading.entity_id] === "ignored";
-          button(row, ignored ? "Include again" : "Ignore", () => this.calibrationAction("decide", {
-            entity_id: reading.entity_id, decision: ignored ? "include" : "ignored",
+          const label = element(row, "label");
+          const check = document.createElement("input");
+          check.type = "checkbox";
+          check.disabled = !result;
+          check.checked = Boolean(session.confirmations[`${category}:${reading.entity_id}`]);
+          check.addEventListener("change", () => this.calibrationAction("confirm_live", {
+            entity_id: reading.entity_id, category, confirmed: check.checked,
           }));
-          if (session.decisions[reading.entity_id]) element(row, "span", ` · ${session.decisions[reading.entity_id]}`);
+          label.append(check);
+          const format = (number) => Number(number.toFixed(2)).toString();
+          const age = reading.last_updated ? `${Math.max(0, Math.floor((Date.now() - new Date(reading.last_updated).getTime()) / 1000))}s ago` : "unknown";
+          const locations = (reading.associations || []).map((item) =>
+            `${zones.get(item.zone_id) || item.zone_id} / ${areas.get(item.area_id) || item.area_id}`).join(", ");
+          element(label, "span", ` ${reading.name} (${reading.entity_id}): ${result
+            ? `${format(result.actual)} → ${format(result.difference)} → ${format(result.target)} ${result.unit}`
+            : reading.error || "Choose a reference"}${locations ? ` · ${locations}` : ""} · updated ${age}`);
+          button(row, "Remove", () => this.calibrationAction("remove_live", { entity_id: reading.entity_id, category }));
         }
       }
-      element(root, "p", "For manual corrections, follow the device instructions. Ignored or unconfirmed sensors leave the associated area incomplete.", "hint");
-      button(root, "Finish calibration", () => this.calibrationAction("finish"));
     }
-    button(root, "Cancel calibration", () => this.calibrationAction("cancel"));
+    element(root, "p", "Removed, unavailable or unconfirmed area sensors leave their area incomplete. Extra sensors are for comparison only.", "hint");
   }
 
   connectedCallback() {
@@ -429,7 +438,7 @@ class BetterHeatingPanel extends HTMLElement {
       this.render();
       if (this._activeTab === "calibration") {
         if (!this._calEntry) this.calibrationSystems();
-        else if (this._calibration?.session?.phase === "waiting") this.refreshCalibration();
+        else if (["waiting", "live"].includes(this._calibration?.session?.phase)) this.refreshCalibration();
       }
       this._lastUpdated = new Date();
       updated.textContent = `Updated ${this._lastUpdated.toLocaleString()}`;

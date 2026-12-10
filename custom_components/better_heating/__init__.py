@@ -154,17 +154,15 @@ async def websocket_systems(hass, connection, msg):
     probatio.Required("type"): f"{DOMAIN}/calibration",
     probatio.Required("entry_id"): str,
     probatio.Required("action"): str,
-    probatio.Optional("entity_ids"): [str],
     probatio.Optional("entity_id"): str,
-    probatio.Optional("end"): str,
     probatio.Optional("category"): str,
     probatio.Optional("method"): str,
     probatio.Optional("reference"): object,
     probatio.Optional("unit"): str,
     probatio.Optional("master"): str,
-    probatio.Optional("decision"): str,
     probatio.Optional("pause_learning"): bool,
-    probatio.Optional("proposal"): dict,
+    probatio.Optional("tolerance"): object,
+    probatio.Optional("confirmed"): bool,
 })
 @websocket_api.async_response
 async def websocket_calibration(hass, connection, msg):
@@ -177,25 +175,23 @@ async def websocket_calibration(hass, connection, msg):
         if action != "view" and (connection.user is None or not connection.user.is_admin):
             raise Unauthorized
         incomplete = None
-        if action == "prepare":
-            await manager.prepare(entry_id, msg.get("entity_ids", []), msg.get("pause_learning", False))
-        elif action == "start":
-            await manager.start_timer(entry_id, msg.get("end"))
-        elif action == "reference":
-            await manager.set_reference(
-                entry_id, msg.get("category"), msg.get("method"),
-                msg.get("reference"), msg.get("unit"), msg.get("master"),
-            )
-        elif action == "decide":
-            await manager.decide(entry_id, msg.get("entity_id"), msg.get("decision"))
-        elif action == "apply":
-            await manager.apply_automatic(entry_id, msg.get("entity_id"), msg.get("proposal"))
-        elif action == "finish":
-            incomplete = await manager.finish(entry_id)
+        if action == "begin_live":
+            await manager.begin_live(entry_id, msg.get("pause_learning", False))
+        elif action in ("add_live", "remove_live"):
+            await manager.live_participant(entry_id, msg.get("entity_id"), msg.get("category"), action == "add_live")
+        elif action == "reference_live":
+            await manager.live_reference(entry_id, msg.get("category"), msg.get("method"),
+                                         msg.get("reference"), msg.get("unit"), msg.get("master"),
+                                         msg.get("tolerance"))
+        elif action == "confirm_live":
+            await manager.live_confirm(entry_id, msg.get("entity_id"), msg.get("category"), msg.get("confirmed"))
+        elif action == "finish_live":
+            incomplete = await manager.finish_live(entry_id)
         elif action == "cancel":
             await manager.cancel(entry_id)
         elif action != "view":
             raise ValueError("Unsupported calibration action")
+        await manager.refresh_live(entry_id)
         response = manager.view(entry_id)
         if incomplete is not None:
             response["incomplete"] = incomplete

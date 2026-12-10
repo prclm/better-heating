@@ -153,79 +153,67 @@ test("uses weather only when no selected standalone sensor is available", () => 
   assert.match(content.textContent, /No outdoor entities selected/);
 });
 
-test("shows calibration corrections and sends explicit per-sensor decisions", async () => {
+test("offers safe cancellation of a previous session", async () => {
   const panel = new global.Panel();
   const calls = [];
-  const state = {
-    busy: false,
-    session: {
-      phase: "results", error: "A learning switch changed during the measurement; review its state.", participants: [], end: null,
-      readings: [{ entity_id: "sensor.room", category: "temperature", name: "Room",
-        value: 21, unit: "°C", error: null }],
-      results: [{ entity_id: "sensor.room", actual: 21, difference: -1, target: 20, unit: "°C",
-        automatic: { entity_id: "number.offset", current: 1, proposed: 0, unit: "°C", last_updated: "now" } }],
-      decisions: {},
-    },
-  };
   panel._calEntry = "one";
-  panel._hass = { callWS: async (message) => { calls.push(message); return state; } };
-  panel.renderCalibration(state);
+  panel._hass = { callWS: async (message) => { calls.push(message); return { busy: true }; } };
+  panel.renderCalibration({ busy: false, session: { phase: "legacy" } });
   const root = panel.shadowRoot.querySelector("#cal-content");
-  assert.match(root.textContent, /21 → -1 → 20 °C/);
-  assert.match(root.textContent, /learning switch changed during the measurement/);
-  assert.match(root.textContent, /relative comparison/);
-  assert.match(root.textContent, /Calibration offset: 1 → 0 °C/);
-  const allElements = (element) => [element, ...element.children.flatMap(allElements)];
-  const originalWindow = global.window;
-  global.window = { confirm: () => true };
-  allElements(root).find((element) => element.textContent === "Apply offset").click();
+  assert.match(root.textContent, /previous session/i);
+  root.children.find((item) => item.textContent === "Cancel previous session").click();
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(calls[0].action, "apply");
-  assert.equal(calls[0].proposal.proposed, 0);
-  global.window = originalWindow;
-  allElements(root).find((element) => element.textContent === "Applied manually").click();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(calls[1].action, "decide");
-  assert.equal(calls[1].decision, "manual");
-  assert.equal(calls[1].entity_id, "sensor.room");
-  state.session.results = [];
-  state.session.decisions = { "sensor.room": "ignored" };
-  panel.renderCalibration(state);
-  assert.ok(!allElements(root).some((element) => element.textContent === "Ignore"));
-  allElements(root).find((element) => element.textContent === "Include again").click();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(calls[2].action, "decide");
-  assert.equal(calls[2].decision, "include");
-  assert.equal(calls[2].entity_id, "sensor.room");
+  assert.equal(calls[0].action, "cancel");
 });
 
-test("groups configured area sensors by zone and synchronizes shared selection", async () => {
+test("starts live calibration and renders sorted sensor rows", async () => {
   const panel = new global.Panel();
   const calls = [];
   panel._calEntry = "one";
-  panel.data = {
-    systems: [{ entry_id: "one", model: { zones: [{ id: "z1", name: "Living" }, { id: "z2", name: "Office" }] } }],
-    areas: [{ id: "a1", name: "Lounge" }, { id: "a2", name: "Study" }],
-  };
   panel._hass = { callWS: async (message) => { calls.push(message); return { busy: true }; } };
-  panel.renderCalibration({ busy: false, session: null, participants: [
-    { entity_id: "sensor.shared", name: "Temperature", category: "temperature", error: "Unsupported temperature unit",
-      associations: [{ zone_id: "z1", area_id: "a1" }] },
-    { entity_id: "sensor.shared", name: "Humidity", category: "humidity", error: null,
-      associations: [{ zone_id: "z1", area_id: "a1" }, { zone_id: "z2", area_id: "a2" }] },
-  ] });
+  panel.renderCalibration({ busy: false, session: null });
   const root = panel.shadowRoot.querySelector("#cal-content");
   const all = (element) => [element, ...element.children.flatMap(all)];
-  assert.match(root.textContent, /Living/);
-  assert.match(root.textContent, /Office/);
   const checks = all(root).filter((item) => item.tagName === "input" && item.type === "checkbox");
   checks[1].checked = true;
   checks[1].listeners.change({ target: checks[1] });
-  assert.equal(checks[0].checked, false);
-  assert.equal(checks[2].checked, true);
-  all(root).find((item) => item.textContent === "Start preparation").click();
+  checks[0].checked = true;
+  checks[0].listeners.change({ target: checks[0] });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls[0].entity_ids, ["sensor.shared"]);
+  assert.equal(calls[0].action, "begin_live");
+  assert.equal(calls[0].pause_learning, true);
+  const readings = [
+    ["high", 22, -2], ["low-near", 19, 1], ["low-far", 17, 3], ["equal", 20, 0],
+    ["high-near", 21, -1],
+  ];
+  panel.renderCalibration({ busy: false, candidates: [], session: {
+    phase: "live", pause_learning: false, learning_switches: [], reference_errors: {},
+    tolerances: { temperature: 0.1, humidity: 1 }, confirmations: {},
+    references: { temperature: { method: "manual", reference: 20, unit: "°C" } },
+    readings: readings.map(([name, value]) => ({ entity_id: `sensor.${name}`, name, category: "temperature",
+      value, unit: "°C", error: null, last_updated: new Date().toISOString() })),
+    results: readings.map(([name, actual, difference]) => ({ entity_id: `sensor.${name}`, category: "temperature",
+      actual, difference, target: 20, unit: "°C" })),
+  } });
+  const rows = all(root).filter((item) => item.className === "cal-row" && item.tagName === "div");
+  assert.deepEqual(rows.map((item) => item.children[0].children[1].textContent.split(" ")[1]),
+    ["low-far", "low-near", "equal", "high-near", "high"]);
+  assert.match(rows[0].textContent, /updated \d+s ago/);
+  assert.match(panel.shadowRoot.innerHTML, /label\.cal-row\s*\{\s*display:\s*block/);
+});
+
+test("keeps in-progress reference input during live refresh", async () => {
+  const panel = new global.Panel();
+  panel._calEntry = "one";
+  panel._hass = { callWS: async () => ({ busy: true }) };
+  const root = panel.shadowRoot.querySelector("#cal-content");
+  root.textContent = "Editing reference";
+  panel.shadowRoot.activeElement = { matches: () => true };
+  await panel.calibrationAction("view");
+  assert.equal(root.textContent, "Editing reference");
+  panel.shadowRoot.activeElement = null;
+  await panel.calibrationAction("view");
+  assert.match(root.textContent, /Another heating system/);
 });
 
 test("renders system health warnings and calibration action", () => {
