@@ -8,23 +8,16 @@ from datetime import datetime, timezone
 
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_track_point_in_utc_time
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.event import async_track_point_in_utc_time, async_track_state_change_event
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
-from .calibration import associations, compare, completed_groups, eligible_sensors, snapshot, utc_now
+from .calibration import _canonical, associations, compare, completed_groups, eligible_sensors, snapshot, utc_now
 from .const import DOMAIN
 from .onboarding import discover_areas, discover_entities
 
 _LOGGER = logging.getLogger(__name__)
-
-# These Zigbee2MQTT models document additive offsets for both measurements.
-_SUPPORTED_SONOFF_MODELS = frozenset({
-    "SNZB-02B", "SNZB-02D", "SNZB-02DR2", "SNZB-02P", "SNZB-02WD",
-})
-
 
 class CalibrationManager:
     """Keep calibration state independent of the sidebar's lifetime."""
@@ -37,6 +30,7 @@ class CalibrationManager:
         self.lock = asyncio.Lock()
         self._cancel_timer = None
         self._timer_token = None
+        self._cancel_live_watch = None
         self._listeners = set()
 
     def add_listener(self, listener):
@@ -93,14 +87,12 @@ class CalibrationManager:
         if saved is not None:
             self.data = saved
         session = self.data.get("session")
-        if session and session["phase"] == "waiting":
-            end = datetime.fromisoformat(session["end"])
-            if end <= utc_now():
-                session["phase"] = "missed"
-                session["error"] = "Home Assistant was not running when the timer ended. Repeat the measurement."
-                await self.store.async_save(self.data)
-            else:
-                self._schedule(end)
+        if session and session["phase"] != "live":
+            session["phase"] = "legacy"
+            session["end"] = None
+            await self.store.async_save(self.data)
+        elif session:
+            self._watch_live(session)
 
     def _schedule(self, end):
         if self._cancel_timer:
@@ -118,6 +110,23 @@ class CalibrationManager:
         if self._cancel_timer:
             self._cancel_timer()
             self._cancel_timer = None
+        if self._cancel_live_watch:
+            self._cancel_live_watch()
+            self._cancel_live_watch = None
+
+    def _watch_live(self, session):
+        if self._cancel_live_watch:
+            self._cancel_live_watch()
+            self._cancel_live_watch = None
+        entity_ids = {item["entity_id"] for item in session["participants"]}
+        if not entity_ids:
+            return
+
+        @callback
+        def changed(_event):
+            self.hass.async_create_task(self.refresh_live(session["entry_id"]))
+
+        self._cancel_live_watch = async_track_state_change_event(self.hass, entity_ids, changed)
 
     def participants(self, entry_id):
         model = self.get_model(entry_id)
@@ -129,150 +138,13 @@ class CalibrationManager:
         state = self.data["entries"].get(entry_id, {})
         session = self.data.get("session")
         displayed = deepcopy(session) if session and session["entry_id"] == entry_id else None
-        if displayed and displayed["phase"] == "results":
-            for result in displayed["results"]:
-                mapping = self._automatic_mapping(session, result["entity_id"])
-                if mapping:
-                    try:
-                        result["automatic"] = self._automatic_proposal(session, result["entity_id"], mapping)
-                    except ValueError as err:
-                        result["automatic"] = {"error": str(err)}
         return {
             "participants": snapshot(self.participants(entry_id), self.hass.states),
+            "candidates": self.candidates(),
             "groups": deepcopy(state.get("groups", {})),
             "session": displayed,
             "busy": bool(session and session["entry_id"] != entry_id),
         }
-
-    def _automatic_mapping(self, session, entity_id):
-        """Recognize verified Zigbee2MQTT sensor and calibration entity identities."""
-        registry = er.async_get(self.hass)
-        entities = registry.entities.values()
-        source = next((item for item in entities if item.entity_id == entity_id), None)
-        reading = next((item for item in session["readings"]
-                        if item["entity_id"] == entity_id and not item.get("error")), None)
-        if not source or not reading or source.platform != "mqtt" or not source.device_id or source.disabled_by:
-            return None
-        device = dr.async_get(self.hass).async_get(source.device_id)
-        if (not device or device.manufacturer != "SONOFF"
-                or getattr(device, "model_id", None) not in _SUPPORTED_SONOFF_MODELS):
-            return None
-        identity = source.unique_id or ""
-        identifiers = [
-            value.removeprefix("zigbee2mqtt_")
-            for domain, value in device.identifiers
-            if domain == "mqtt" and value.startswith("zigbee2mqtt_")
-        ]
-        prefixes = [f'{identifier}_{reading["category"]}_' for identifier in identifiers]
-        prefixes = [prefix for prefix in prefixes if identity.startswith(prefix) and identity[len(prefix):]]
-        if len(prefixes) != 1:
-            return None
-        prefix = prefixes[0]
-        expected = f'{prefix}calibration_{identity[len(prefix):]}'
-        matches = [
-            item for item in entities if item.domain == "number" and item.platform == "mqtt"
-            and item.device_id == source.device_id and item.config_entry_id == source.config_entry_id
-            and item.unique_id == expected and not item.disabled_by
-        ]
-        return matches[0].entity_id if len(matches) == 1 else None
-
-    def _automatic_proposal(self, session, entity_id, target):
-        if entity_id in session.get("write_attempts", {}):
-            raise ValueError("A write was already attempted; verify the device or repeat the measurement.")
-        reading = next(item for item in session["readings"] if item["entity_id"] == entity_id and not item.get("error"))
-        result = next(item for item in session["results"] if item["entity_id"] == entity_id)
-        eligible = next((item for item in self.participants(session["entry_id"])
-                         if item["entity_id"] == entity_id and item["category"] == reading["category"]), None)
-        if (not eligible or eligible["disabled"] or eligible["category"] != reading["category"]
-                or associations(eligible) != associations(reading)):
-            raise ValueError("Sensor assignment changed; repeat the measurement.")
-        live = snapshot([reading], self.hass.states)[0]
-        if live["error"] or live["unit"] != reading["unit"] or live["value"] != reading["value"]:
-            raise ValueError("Sensor reading changed; repeat the measurement before writing.")
-        state = self.hass.states.get(target)
-        unit = "°C" if reading["category"] == "temperature" else "%"
-        if not state or state.attributes.get("unit_of_measurement") != unit:
-            raise ValueError("Calibration number is unavailable or has an unsupported unit.")
-        baseline = session.get("offset_baselines", {}).get(entity_id)
-        if (not baseline or baseline["entity_id"] != target
-                or baseline["state"] != state.state
-                or baseline["last_changed"] != state.last_changed.isoformat()):
-            raise ValueError("Calibration offset changed or was unavailable at measurement; repeat the measurement.")
-        if not baseline.get("sensor_last_changed"):
-            raise ValueError("Sensor has not reported since the offset changed; repeat the measurement after a fresh report.")
-        sensor = self.hass.states.get(entity_id)
-        if not sensor or sensor.last_changed.isoformat() != baseline["sensor_last_changed"]:
-            raise ValueError("Sensor reading changed; repeat the measurement before writing.")
-        try:
-            current = float(state.state)
-            minimum = float(state.attributes["min"])
-            maximum = float(state.attributes["max"])
-            step = float(state.attributes["step"])
-        except (ValueError, TypeError, KeyError) as err:
-            raise ValueError("Calibration number has invalid value or limits.") from err
-        if not all(math.isfinite(value) for value in (current, minimum, maximum, step)) or step <= 0 or minimum > maximum:
-            raise ValueError("Calibration number has invalid value or limits.")
-        correction = result["difference"]
-        if reading["category"] == "temperature" and reading["unit"] == "°F":
-            correction *= 5 / 9
-        proposed = current + correction
-        if not math.isfinite(proposed):
-            raise ValueError("Proposed offset is not finite.")
-        steps = (proposed - minimum) / step
-        if (not minimum <= current <= maximum or not minimum <= proposed <= maximum
-                or not math.isclose(steps, round(steps), abs_tol=1e-7)):
-            raise ValueError("Proposed offset is outside the number's range or step.")
-        if math.isclose(proposed, current, abs_tol=1e-9):
-            raise ValueError("No offset change is needed; confirm the sensor is already correct.")
-        return {
-            "entity_id": target, "current": current,
-            "proposed": round(minimum + round(steps) * step, 8), "unit": unit,
-            "last_updated": state.last_updated.isoformat(),
-        }
-
-    async def apply_automatic(self, entry_id, entity_id, confirmed):
-        """Send a confirmed offset only once and wait for the MQTT state to acknowledge it."""
-        async with self.lock:
-            session = self._session(entry_id)
-            if session["phase"] != "results":
-                raise ValueError("No readings are available")
-            if entity_id not in {item["entity_id"] for item in session["results"]}:
-                raise ValueError("Choose a reference before applying a correction")
-            target = self._automatic_mapping(session, entity_id)
-            if not target:
-                raise ValueError("A supported calibration entity is no longer available")
-            proposal = self._automatic_proposal(session, entity_id, target)
-            if proposal != confirmed:
-                raise ValueError("Calibration value changed; review the new proposal.")
-            updated = deepcopy(self.data)
-            updated["session"].setdefault("write_attempts", {})[entity_id] = proposal
-            updated["session"]["decisions"].pop(entity_id, None)
-            await self.store.async_save(updated)
-            self.data = updated
-            if (self._automatic_mapping(session, entity_id) != target
-                    or self._automatic_proposal(session, entity_id, target) != proposal):
-                raise ValueError("Calibration changed before the write; verify the device and repeat the measurement.")
-            await self.hass.services.async_call(
-                "number", "set_value", {"entity_id": target, "value": proposal["proposed"]}, blocking=True,
-            )
-            for _ in range(40):
-                current = self.hass.states.get(target)
-                try:
-                    acknowledged = (
-                        current is not None
-                        and current.last_updated.isoformat() != proposal["last_updated"]
-                        and math.isclose(float(current.state), proposal["proposed"], abs_tol=1e-7)
-                    )
-                except (TypeError, ValueError):
-                    acknowledged = False
-                if acknowledged:
-                    updated = deepcopy(self.data)
-                    updated["session"]["decisions"][entity_id] = "applied"
-                    await self.store.async_save(updated)
-                    self.data = updated
-                    return
-                await asyncio.sleep(0.5)
-            raise ValueError("No device acknowledgment received; verify the offset manually or repeat the measurement.")
 
     def _learning_switches(self, entity_ids):
         """Find BT pause switches through their configuration and identities."""
@@ -314,10 +186,10 @@ class CalibrationManager:
         async with self.lock:
             if self.data.get("session"):
                 raise ValueError("A calibration session is already active")
-            if not entity_ids or len(entity_ids) != len(set(entity_ids)):
-                raise ValueError("Select one or more distinct sensors")
+            if len(entity_ids) != len(set(entity_ids)):
+                raise ValueError("Select distinct sensors")
             available = snapshot(self.participants(entry_id), self.hass.states)
-            if any(not any(item["entity_id"] == entity_id and not item["error"] for item in available)
+            if any(not any(item["entity_id"] == entity_id for item in available)
                    for entity_id in entity_ids):
                 raise ValueError("A selected sensor is not available for calibration")
             switches = self._learning_switches(entity_ids) if pause_learning else []
@@ -331,22 +203,26 @@ class CalibrationManager:
             }
             await self.store.async_save(updated)
             self.data = updated
-            for switch in switches:
-                if switch["status"] != "pending":
-                    continue
-                state = self.hass.states.get(switch["entity_id"])
-                if (not state or state.state != "off"
-                        or state.last_changed.isoformat() != switch["before_changed"]):
-                    raise ValueError(f"Pause-learning switch changed: {switch['entity_id']}")
-                await self.hass.services.async_call(
-                    "switch", "turn_on", {"entity_id": switch["entity_id"]}, blocking=True,
-                )
-                state = self.hass.states.get(switch["entity_id"])
-                if not state or state.state != "on":
-                    raise ValueError(f"Could not pause learning for {switch['entity_id']}")
-                switch["status"] = "paused"
-                switch["last_changed"] = state.last_changed.isoformat()
-                await self.store.async_save(self.data)
+            self._watch_live(self.data["session"])
+            await self._pause_switches(self.data["session"])
+
+    async def _pause_switches(self, session):
+        for switch in session["learning_switches"]:
+            if switch["status"] != "pending":
+                continue
+            state = self.hass.states.get(switch["entity_id"])
+            if (not state or state.state != "off"
+                    or state.last_changed.isoformat() != switch["before_changed"]):
+                raise ValueError(f"Pause-learning switch changed: {switch['entity_id']}")
+            await self.hass.services.async_call(
+                "switch", "turn_on", {"entity_id": switch["entity_id"]}, blocking=True,
+            )
+            state = self.hass.states.get(switch["entity_id"])
+            if not state or state.state != "on":
+                raise ValueError(f"Could not pause learning for {switch['entity_id']}")
+            switch["status"] = "paused"
+            switch["last_changed"] = state.last_changed.isoformat()
+            await self.store.async_save(self.data)
 
     async def _restore_learning(self, session):
         """Restore only states which have not changed since we paused them."""
@@ -387,6 +263,186 @@ class CalibrationManager:
             and state.last_changed.isoformat() == expected
         )
 
+    def candidates(self):
+        result = []
+        for item in discover_entities(self.hass):
+            if item["domain"] != "sensor":
+                continue
+            category = item["device_class"]
+            state = self.hass.states.get(item["entity_id"])
+            unit = state.attributes.get("unit_of_measurement") if state else None
+            if not category:
+                category = "temperature" if unit in ("°C", "°F", "K") else "humidity" if unit == "%" else None
+            if category in ("temperature", "humidity"):
+                result.append({"entity_id": item["entity_id"], "name": item["name"],
+                               "category": category, "disabled": item["disabled"], "associations": []})
+        return result
+
+    async def begin_live(self, entry_id, pause_learning):
+        ids = list(dict.fromkeys(item["entity_id"] for item in self.participants(entry_id)))
+        await self.prepare(entry_id, ids, pause_learning)
+        async with self.lock:
+            updated = deepcopy(self.data)
+            updated["session"].update(
+                phase="live", pause_learning=pause_learning,
+                tolerances={"temperature": 0.1, "humidity": 1.0},
+                confirmations={}, targets={}, seen_targets={},
+            )
+            await self.store.async_save(updated)
+            self.data = updated
+            self._watch_live(self.data["session"])
+
+    async def live_participant(self, entry_id, entity_id, category, add):
+        async with self.lock:
+            session = self._session(entry_id)
+            if session["phase"] != "live":
+                raise ValueError("No live calibration session")
+            key = (entity_id, category)
+            existing = {(item["entity_id"], item["category"]) for item in session["participants"]}
+            if add:
+                if key in existing:
+                    raise ValueError("Sensor already participates")
+                item = next((item for item in self.participants(entry_id) if
+                             (item["entity_id"], item["category"]) == key), None)
+                item = item or next((item for item in self.candidates() if
+                                     (item["entity_id"], item["category"]) == key), None)
+                if not item or item["disabled"]:
+                    raise ValueError("Sensor is not available for selection")
+                switches = self._learning_switches([entity_id]) if session["pause_learning"] else []
+                known = {switch["entity_id"] for switch in session["learning_switches"]}
+                switches = [switch for switch in switches if switch["entity_id"] not in known]
+                updated = deepcopy(self.data)
+                updated["session"]["participants"].append(item)
+                updated["session"]["learning_switches"].extend(switches)
+                await self.store.async_save(updated)
+                self.data = updated
+                await self._pause_switches(self.data["session"])
+            else:
+                if key not in existing:
+                    raise ValueError("Sensor does not participate")
+                updated = deepcopy(self.data)
+                active = updated["session"]
+                active["participants"] = [item for item in active["participants"]
+                                          if (item["entity_id"], item["category"]) != key]
+                active["confirmations"].pop(f"{category}:{entity_id}", None)
+                await self.store.async_save(updated)
+                self.data = updated
+            self._watch_live(self.data["session"])
+
+    async def live_reference(self, entry_id, category, method, reference, unit, master, tolerance):
+        async with self.lock:
+            session = self._session(entry_id)
+            if session["phase"] != "live" or category not in ("temperature", "humidity"):
+                raise ValueError("No live calibration session for this category")
+            if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not math.isfinite(tolerance) or tolerance < 0:
+                raise ValueError("Tolerance must be a non-negative finite number")
+            readings = snapshot(session["participants"], self.hass.states)
+            compare(readings, category, method, reference=reference, unit=unit, master=master)
+            updated = deepcopy(self.data)
+            updated["session"]["references"][category] = {
+                "method": method, "reference": reference, "unit": unit, "master": master,
+            }
+            updated["session"]["tolerances"][category] = tolerance
+            await self.store.async_save(updated)
+            self.data = updated
+
+    async def live_confirm(self, entry_id, entity_id, category, confirmed):
+        async with self.lock:
+            session = self._session(entry_id)
+            if session["phase"] != "live" or not isinstance(confirmed, bool):
+                raise ValueError("Invalid confirmation")
+            if not any(item["entity_id"] == entity_id and item["category"] == category
+                       for item in session["results"]):
+                raise ValueError("Sensor has no valid comparison")
+            updated = deepcopy(self.data)
+            updated["session"]["confirmations"][f"{category}:{entity_id}"] = confirmed
+            await self.store.async_save(updated)
+            self.data = updated
+
+    async def refresh_live(self, entry_id):
+        async with self.lock:
+            session = self.data.get("session")
+            if not session or session["entry_id"] != entry_id or session["phase"] != "live":
+                return
+            updated = deepcopy(self.data)
+            active = updated["session"]
+            active["readings"] = snapshot(active["participants"], self.hass.states)
+            active["results"] = []
+            active["reference_errors"] = {}
+            active.setdefault("seen_targets", {})
+            active["learning_changed"] = any(
+                item["status"] != "pending" and not self._learning_still_paused(item)
+                for item in active["learning_switches"]
+            )
+            for category in ("temperature", "humidity"):
+                valid = [item for item in active["readings"] if item["category"] == category and not item["error"]]
+                ref = active["references"].get(category)
+                if not ref and valid:
+                    ref = {"method": "mean" if len(valid) > 1 else "master",
+                           "reference": None, "unit": None, "master": valid[0]["entity_id"]}
+                    active["references"][category] = ref
+                if not ref:
+                    continue
+                try:
+                    results = compare(active["readings"], category, **ref)
+                except ValueError as err:
+                    active["reference_errors"][category] = str(err)
+                    continue
+                target = _canonical(category, results[0]["target"], results[0]["unit"])
+                for result in results:
+                    result["category"] = category
+                    key = f'{category}:{result["entity_id"]}'
+                    difference = abs(_canonical(category, result["actual"], result["unit"]) - target)
+                    within = difference <= active["tolerances"][category] + 1e-9
+                    previous = active["seen_targets"].get(key)
+                    if key not in active["confirmations"]:
+                        active["confirmations"][key] = within
+                    elif previous is not None and not math.isclose(previous, target, abs_tol=1e-9) and not within:
+                        active["confirmations"][key] = False
+                    active["seen_targets"][key] = target
+                active["targets"][category] = target
+                active["results"].extend(results)
+            if active != session:
+                await self.store.async_save(updated)
+                self.data = updated
+
+    async def finish_live(self, entry_id):
+        await self.refresh_live(entry_id)
+        async with self.lock:
+            session = self._session(entry_id)
+            if session["phase"] != "live":
+                raise ValueError("No live calibration session")
+            await self._restore_learning(session)
+            eligible = self.participants(entry_id)
+            selected = {(item["entity_id"], item["category"]): item for item in session["readings"]}
+            results = {(item["entity_id"], item["category"]) for item in session["results"]}
+            groups = {}
+            for item in eligible:
+                for zone, area in associations(item):
+                    groups.setdefault((zone, area, item["category"]), []).append(item)
+            updated = deepcopy(self.data)
+            stored = updated["entries"].setdefault(entry_id, {"groups": {}})["groups"]
+            incomplete = []
+            for (zone, area, category), sensors in groups.items():
+                complete = all(
+                    (reading := selected.get((item["entity_id"], category))) is not None
+                    and not reading["error"] and not item["disabled"]
+                    and (zone, area) in associations(reading)
+                    and (item["entity_id"], category) in results
+                    and session["confirmations"].get(f'{category}:{item["entity_id"]}', False)
+                    for item in sensors
+                )
+                if complete:
+                    stored.setdefault(f"{zone}:{area}:{category}", {})["last"] = utc_now().isoformat()
+                else:
+                    incomplete.append({"zone_id": zone, "area_id": area, "category": category})
+            updated["session"] = None
+            await self.store.async_save(updated)
+            self.data = updated
+            self._notify()
+            self.stop()
+            return incomplete
+
     async def start_timer(self, entry_id, end):
         async with self.lock:
             session = self._session(entry_id)
@@ -407,8 +463,7 @@ class CalibrationManager:
                 raise ValueError("End time must be in the future")
             updated = deepcopy(self.data)
             updated["session"].update(phase="waiting", end=deadline.isoformat(), error=None,
-                                      readings=[], references={}, results=[], decisions={}, write_attempts={},
-                                      offset_baselines={})
+                                      readings=[], references={}, results=[], decisions={})
             await self.store.async_save(updated)
             self.data = updated
             self._schedule(deadline)
@@ -421,22 +476,6 @@ class CalibrationManager:
                 return
             updated = deepcopy(self.data)
             updated["session"]["readings"] = snapshot(session["participants"], self.hass.states)
-            updated["session"]["offset_baselines"] = {}
-            for reading in updated["session"]["readings"]:
-                target = self._automatic_mapping(updated["session"], reading["entity_id"])
-                state = self.hass.states.get(target) if target else None
-                if state and state.state not in ("unknown", "unavailable"):
-                    sensor = self.hass.states.get(reading["entity_id"])
-                    reported = getattr(sensor, "last_reported", None)
-                    sensor_changed = getattr(sensor, "last_changed", None)
-                    updated["session"]["offset_baselines"][reading["entity_id"]] = {
-                        "entity_id": target, "state": state.state,
-                        "last_changed": state.last_changed.isoformat(),
-                        "sensor_last_changed": (
-                            sensor_changed.isoformat()
-                            if reported and sensor_changed and reported > state.last_changed else None
-                        ),
-                    }
             updated["session"]["phase"] = "results"
             updated["session"]["end"] = None
             if any(not self._learning_still_paused(item) for item in session.get("learning_switches", [])):

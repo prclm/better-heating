@@ -89,6 +89,8 @@ def snapshot(participants, states):
     for participant in participants:
         state = states.get(participant["entity_id"])
         reading = {**participant, "value": None, "unit": None, "error": None}
+        updated = getattr(state, "last_updated", None) if state else None
+        reading["last_updated"] = updated.isoformat() if updated else None
         if participant["disabled"]:
             reading["error"] = "Sensor is disabled"
         elif state is None or state.state in ("unknown", "unavailable"):
