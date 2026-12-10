@@ -184,7 +184,6 @@ async def websocket_calibration(hass, connection, msg):
                                          msg.get("reference"), msg.get("unit"), msg.get("master"),
                                          msg.get("tolerance"))
         elif action == "confirm_live":
-            await manager.refresh_live(entry_id)
             await manager.live_confirm(entry_id, msg.get("entity_id"), msg.get("category"), msg.get("confirmed"))
         elif action == "finish_live":
             incomplete = await manager.finish_live(entry_id)

@@ -286,7 +286,7 @@ class CalibrationManager:
             updated["session"].update(
                 phase="live", pause_learning=pause_learning,
                 tolerances={"temperature": 0.1, "humidity": 1.0},
-                confirmations={}, targets={}, seen_targets={},
+                confirmations={}, confirmed_readings={}, targets={}, seen_targets={},
             )
             await self.store.async_save(updated)
             self.data = updated
@@ -325,6 +325,7 @@ class CalibrationManager:
                 active["participants"] = [item for item in active["participants"]
                                           if (item["entity_id"], item["category"]) != key]
                 active["confirmations"].pop(f"{category}:{entity_id}", None)
+                active.get("confirmed_readings", {}).pop(f"{category}:{entity_id}", None)
                 await self.store.async_save(updated)
                 self.data = updated
             self._watch_live(self.data["session"])
@@ -348,6 +349,7 @@ class CalibrationManager:
 
     async def live_confirm(self, entry_id, entity_id, category, confirmed):
         async with self.lock:
+            await self._refresh_live_locked(entry_id)
             session = self._session(entry_id)
             if session["phase"] != "live" or not isinstance(confirmed, bool):
                 raise ValueError("Invalid confirmation")
@@ -355,64 +357,99 @@ class CalibrationManager:
                        for item in session["results"]):
                 raise ValueError("Sensor has no valid comparison")
             updated = deepcopy(self.data)
-            updated["session"]["confirmations"][f"{category}:{entity_id}"] = confirmed
+            active = updated["session"]
+            key = f"{category}:{entity_id}"
+            active["confirmations"][key] = confirmed
+            if confirmed:
+                reading = next(item for item in active["readings"] if
+                               item["entity_id"] == entity_id and item["category"] == category)
+                eligible = self.participants(entry_id)
+                active.setdefault("confirmed_readings", {})[key] = self._reading_identity(reading, eligible)
+            else:
+                active.setdefault("confirmed_readings", {}).pop(key, None)
             await self.store.async_save(updated)
             self.data = updated
 
+    @staticmethod
+    def _reading_identity(reading, eligible):
+        current = next((item for item in eligible if item["entity_id"] == reading["entity_id"]
+                        and item["category"] == reading["category"]), None)
+        return {
+            "value": reading["value"], "unit": reading["unit"], "error": reading["error"],
+            "associations": sorted([list(item) for item in associations(reading)]),
+            "current_associations": sorted([list(item) for item in associations(current)]) if current else [],
+            "disabled": current["disabled"] if current else reading["disabled"],
+        }
+
     async def refresh_live(self, entry_id):
         async with self.lock:
-            session = self.data.get("session")
-            if not session or session["entry_id"] != entry_id or session["phase"] != "live":
-                return
-            updated = deepcopy(self.data)
-            active = updated["session"]
-            active["readings"] = snapshot(active["participants"], self.hass.states)
-            active["results"] = []
-            active["reference_errors"] = {}
-            active.setdefault("seen_targets", {})
-            active["learning_changed"] = any(
-                item["status"] != "pending" and not self._learning_still_paused(item)
-                for item in active["learning_switches"]
-            )
-            for category in ("temperature", "humidity"):
-                valid = [item for item in active["readings"] if item["category"] == category and not item["error"]]
-                ref = active["references"].get(category)
-                if not ref and valid:
-                    ref = {"method": "mean" if len(valid) > 1 else "master",
-                           "reference": None, "unit": None, "master": valid[0]["entity_id"]}
-                    active["references"][category] = ref
-                if not ref:
-                    continue
-                try:
-                    results = compare(active["readings"], category, **ref)
-                except ValueError as err:
-                    active["reference_errors"][category] = str(err)
-                    continue
-                target = _canonical(category, results[0]["target"], results[0]["unit"])
-                for result in results:
-                    result["category"] = category
-                    key = f'{category}:{result["entity_id"]}'
-                    difference = abs(_canonical(category, result["actual"], result["unit"]) - target)
-                    within = difference <= active["tolerances"][category] + 1e-9
-                    previous = active["seen_targets"].get(key)
-                    if key not in active["confirmations"]:
-                        active["confirmations"][key] = False
-                    elif previous is not None and not math.isclose(previous, target, abs_tol=1e-9) and not within:
-                        active["confirmations"][key] = False
-                    active["seen_targets"][key] = target
-                active["targets"][category] = target
-                active["results"].extend(results)
-            if active != session:
-                await self.store.async_save(updated)
-                self.data = updated
+            await self._refresh_live_locked(entry_id)
+
+    async def _refresh_live_locked(self, entry_id):
+        session = self.data.get("session")
+        if not session or session["entry_id"] != entry_id or session["phase"] != "live":
+            return
+        updated = deepcopy(self.data)
+        active = updated["session"]
+        active["readings"] = snapshot(active["participants"], self.hass.states)
+        active["results"] = []
+        active["reference_errors"] = {}
+        active.setdefault("seen_targets", {})
+        evidence = active.setdefault("confirmed_readings", {})
+        eligible = self.participants(entry_id)
+        active["learning_changed"] = any(
+            item["status"] != "pending" and not self._learning_still_paused(item)
+            for item in active["learning_switches"]
+        )
+        for reading in active["readings"]:
+            key = f'{reading["category"]}:{reading["entity_id"]}'
+            if active["confirmations"].get(key) and evidence.get(key) != self._reading_identity(reading, eligible):
+                active["confirmations"][key] = False
+                evidence.pop(key, None)
+        for category in ("temperature", "humidity"):
+            valid = [item for item in active["readings"] if item["category"] == category and not item["error"]]
+            ref = active["references"].get(category)
+            if not ref and valid:
+                ref = {"method": "mean" if len(valid) > 1 else "master",
+                       "reference": None, "unit": None, "master": valid[0]["entity_id"]}
+                active["references"][category] = ref
+            if not ref:
+                continue
+            try:
+                results = compare(active["readings"], category, **ref)
+            except ValueError as err:
+                active["reference_errors"][category] = str(err)
+                continue
+            target = _canonical(category, results[0]["target"], results[0]["unit"])
+            for result in results:
+                result["category"] = category
+                key = f'{category}:{result["entity_id"]}'
+                difference = abs(_canonical(category, result["actual"], result["unit"]) - target)
+                within = difference <= active["tolerances"][category] + 1e-9
+                previous = active["seen_targets"].get(key)
+                if key not in active["confirmations"]:
+                    active["confirmations"][key] = False
+                elif previous is not None and not math.isclose(previous, target, abs_tol=1e-9) and not within:
+                    active["confirmations"][key] = False
+                    evidence.pop(key, None)
+                active["seen_targets"][key] = target
+            active["targets"][category] = target
+            active["results"].extend(results)
+        # Measurements are transient; only reference defaults and confirmation changes need durable writes.
+        if (active["confirmations"] != session["confirmations"]
+                or active["references"] != session["references"]
+                or evidence != session.get("confirmed_readings", {})):
+            await self.store.async_save(updated)
+        self.data = updated
 
     async def finish_live(self, entry_id):
-        await self.refresh_live(entry_id)
         async with self.lock:
             session = self._session(entry_id)
             if session["phase"] != "live":
                 raise ValueError("No live calibration session")
             await self._restore_learning(session)
+            await self._refresh_live_locked(entry_id)
+            session = self._session(entry_id)
             eligible = self.participants(entry_id)
             selected = {(item["entity_id"], item["category"]): item for item in session["readings"]}
             results = {(item["entity_id"], item["category"]) for item in session["results"]}

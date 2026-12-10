@@ -747,6 +747,122 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await manager.finish_live("one"), [])
         self.assertIn("last", manager.group("one", "z", "one", "temperature"))
 
+    async def test_live_confirmation_tracks_reading_and_area_assignment(self):
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one", "two"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [
+            SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one"),
+            SimpleNamespace(id="two", name="Two", temperature_entity_id=None),
+        ]
+        self.entities["sensor.one"] = SimpleNamespace(
+            entity_id="sensor.one", platform="mqtt", domain="sensor", area_id=None,
+            device_id=None, name="Sensor", original_name=None, disabled_by=None,
+            unique_id="sensor.one", device_class="temperature",
+        )
+        state = SimpleNamespace(state="20", attributes={
+            "unit_of_measurement": "°C", "device_class": "temperature",
+        })
+        self.hass.states.get = lambda entity_id: state if entity_id == "sensor.one" else None
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        await manager.begin_live("one", False)
+        await manager.live_reference("one", "temperature", "manual", 20, "°C", None, 0.1)
+        key = "temperature:sensor.one"
+
+        for change, restore in (
+            (lambda: setattr(state, "state", "21"), lambda: setattr(state, "state", "20")),
+            (lambda: state.attributes.update(unit_of_measurement="°F"),
+             lambda: state.attributes.update(unit_of_measurement="°C")),
+            (lambda: setattr(state, "state", "unavailable"), lambda: setattr(state, "state", "20")),
+            (lambda: setattr(self.areas[1], "temperature_entity_id", "sensor.one"),
+             lambda: setattr(self.areas[1], "temperature_entity_id", None)),
+        ):
+            await manager.live_confirm("one", "sensor.one", "temperature", True)
+            change()
+            await manager.refresh_live("one")
+            self.assertFalse(manager.view("one")["session"]["confirmations"][key])
+            restore()
+            await manager.refresh_live("one")
+            self.assertFalse(manager.view("one")["session"]["confirmations"][key])
+
+        await manager.live_confirm("one", "sensor.one", "temperature", True)
+        state.state = "21"
+        incomplete = await manager.finish_live("one")
+        self.assertIn({"zone_id": "z", "area_id": "one", "category": "temperature"}, incomplete)
+        self.assertNotIn("last", manager.group("one", "z", "one", "temperature"))
+
+    async def test_live_telemetry_does_not_persist_every_update(self):
+        from datetime import datetime, timedelta, timezone
+        from copy import deepcopy
+
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one")]
+        self.entities["sensor.one"] = SimpleNamespace(
+            entity_id="sensor.one", platform="mqtt", domain="sensor", area_id=None,
+            device_id=None, name="Sensor", original_name=None, disabled_by=None,
+            unique_id="sensor.one", device_class="temperature",
+        )
+        state = SimpleNamespace(state="20", attributes={"unit_of_measurement": "°C"},
+                                last_updated=datetime.now(timezone.utc))
+        self.hass.states.get = lambda entity_id: state if entity_id == "sensor.one" else None
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        original_save = manager.store.async_save
+        async def save_copy(data):
+            await original_save(deepcopy(data))
+        with patch.object(manager.store, "async_save", AsyncMock(side_effect=save_copy)) as save:
+            await manager.begin_live("one", False)
+            await manager.live_reference("one", "temperature", "manual", 20, "°C", None, 0.1)
+            await manager.live_confirm("one", "sensor.one", "temperature", True)
+            restarted = self.integration.CalibrationManager(self.hass, manager.get_model)
+            await restarted.load()
+            await restarted.refresh_live("one")
+            self.assertTrue(restarted.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+            save.reset_mock()
+            state.last_updated += timedelta(seconds=1)
+            await manager.refresh_live("one")
+            self.assertTrue(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+            self.assertEqual(save.await_count, 0)
+            for value in (20.01, 20.02, 20.03):
+                state.state = str(value)
+                state.last_updated += timedelta(seconds=1)
+                await manager.refresh_live("one")
+            self.assertEqual(save.await_count, 1)
+            self.assertEqual(manager.view("one")["session"]["readings"][0]["value"], 20.03)
+            self.assertFalse(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+            state.state = "20"
+            await manager.refresh_live("one")
+            restarted = self.integration.CalibrationManager(self.hass, manager.get_model)
+            await restarted.load()
+            await restarted.refresh_live("one")
+            self.assertFalse(restarted.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+            self.assertTrue(await restarted.finish_live("one"))
+
+    async def test_live_old_confirmation_without_reading_evidence_is_invalidated(self):
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one")]
+        self.hass.states.get = lambda entity_id: SimpleNamespace(
+            state="20", attributes={"unit_of_measurement": "°C"},
+        ) if entity_id == "sensor.one" else None
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        await manager.begin_live("one", False)
+        await manager.live_confirm("one", "sensor.one", "temperature", True)
+        manager.data["session"].pop("confirmed_readings")
+        await manager.refresh_live("one")
+        self.assertFalse(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+
     async def test_calibration_session_persists_and_only_marks_completed_groups(self):
         from datetime import timedelta
 
