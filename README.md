@@ -55,7 +55,7 @@ When a Home Assistant area has no temperature or humidity sensor configured, Sys
 
 ## Sensor calibration
 
-Select temperature and humidity sensors assigned to areas in a configured heating zone, gather them together and start the timer. Moving sensors can affect heating control; pausing Better Thermostat learning does not stop heating. The timer and session survive closing the panel or restarting Home Assistant. If Home Assistant is stopped when the timer expires, repeat the measurement rather than using a later reading.
+Select the temperature and humidity sensors configured in the Home Assistant areas of a heating zone, gather them together and start the timer. They are grouped by heating zone; a sensor shared by zones is selected and measured once. Moving sensors can affect heating control; pausing Better Thermostat learning does not stop heating. The timer and session survive closing the panel or restarting Home Assistant. If Home Assistant is stopped when the timer expires, repeat the measurement rather than using a later reading.
 
 After the timer, compare each category against a manual reference, a selected master sensor or the group mean. A master or mean only gives a relative comparison and can itself be inaccurate; a manual reference is only as accurate as its source. Apply the displayed correction manually, confirm sensors already correct or ignore sensors that cannot be calibrated. Ignored sensors can be included again; choose the reference again after changing the selection. An ignored, unavailable or unconfirmed sensor leaves its area and measurement incomplete.
 

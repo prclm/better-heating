@@ -14,9 +14,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
-from .calibration import compare, completed_groups, eligible_sensors, snapshot, utc_now
+from .calibration import associations, compare, completed_groups, eligible_sensors, snapshot, utc_now
 from .const import DOMAIN
-from .onboarding import discover_entities
+from .onboarding import discover_areas, discover_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ class CalibrationManager:
         model = self.get_model(entry_id)
         if model is None:
             raise ValueError("Heating system is unavailable")
-        return eligible_sensors(model, discover_entities(self.hass))
+        return eligible_sensors(model, discover_entities(self.hass), discover_areas(self.hass)[0])
 
     def view(self, entry_id):
         state = self.data["entries"].get(entry_id, {})
@@ -182,9 +182,8 @@ class CalibrationManager:
         result = next(item for item in session["results"] if item["entity_id"] == entity_id)
         eligible = next((item for item in self.participants(session["entry_id"])
                          if item["entity_id"] == entity_id), None)
-        if (not eligible or eligible["disabled"] or eligible["area_id"] != reading["area_id"]
-                or eligible["category"] != reading["category"]
-                or eligible["zone_ids"] != reading["zone_ids"]):
+        if (not eligible or eligible["disabled"] or eligible["category"] != reading["category"]
+                or associations(eligible) != associations(reading)):
             raise ValueError("Sensor assignment changed; repeat the measurement.")
         live = snapshot([reading], self.hass.states)[0]
         if live["error"] or live["unit"] != reading["unit"] or live["value"] != reading["value"]:
@@ -533,19 +532,19 @@ class CalibrationManager:
             now = utc_now().isoformat()
             eligible = {item["entity_id"]: item for item in self.participants(entry_id)}
             all_groups = {
-                (zone, item["area_id"], item["category"])
-                for item in session["readings"] for zone in item["zone_ids"]
+                (zone, area, item["category"])
+                for item in session["readings"] for zone, area in associations(item)
             }
             completed = set()
             for zone, area, category in completed_groups(session["readings"], session["decisions"]):
                 relevant = [
                     item for item in session["readings"]
-                    if item["area_id"] == area and item["category"] == category and zone in item["zone_ids"]
+                    if (zone, area) in associations(item) and item["category"] == category
                 ]
                 still_assigned = all(
                     (sensor := eligible.get(item["entity_id"])) is not None
-                    and sensor["area_id"] == area and sensor["category"] == category
-                    and zone in sensor["zone_ids"] and not sensor["disabled"]
+                    and (zone, area) in associations(sensor) and sensor["category"] == category
+                    and not sensor["disabled"]
                     for item in relevant
                 )
                 if (zone, area) in current and still_assigned:

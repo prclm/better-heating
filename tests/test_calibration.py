@@ -23,12 +23,31 @@ class CalibrationTests(unittest.TestCase):
              "domain": "sensor", "device_class": "temperature", "disabled": False},
             {"entity_id": "sensor.other", "name": "Other", "area_id": "garden",
              "domain": "sensor", "device_class": "temperature", "disabled": False},
+            {"entity_id": "sensor.extra", "name": "Extra", "area_id": "living",
+             "domain": "sensor", "device_class": "humidity", "disabled": False},
             {"entity_id": "climate.room", "name": "Thermostat", "area_id": "living",
              "domain": "climate", "device_class": "temperature", "disabled": False},
         ]
-        result = calibration.eligible_sensors(model, entities)
+        areas = [
+            {"id": "living", "temperature_entity_id": "sensor.room"},
+            {"id": "bedroom", "temperature_entity_id": "sensor.room"},
+        ]
+        result = calibration.eligible_sensors(model, entities, areas)
         self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["zone_ids"], ["z1", "z2"])
+        self.assertEqual(calibration.associations(result[0]), {
+            ("z1", "living"), ("z2", "living"), ("z2", "bedroom"),
+        })
+        result[0].update(value=20, error=None)
+        self.assertEqual(set(calibration.completed_groups(result, {"sensor.room": "correct"})), {
+            ("z1", "living", "temperature"), ("z2", "living", "temperature"),
+            ("z2", "bedroom", "temperature"),
+        })
+        self.assertEqual(calibration.eligible_sensors(model, entities, [{"id": "living"}]), [])
+        missing = calibration.eligible_sensors(model, entities, [
+            {"id": "living", "humidity_entity_id": "sensor.missing"},
+        ])
+        self.assertEqual(missing[0]["entity_id"], "sensor.missing")
+        self.assertEqual(calibration.snapshot(missing, {})[0]["error"], "Sensor is unavailable")
 
     def test_compare_converts_units_and_supports_all_reference_methods(self):
         readings = [

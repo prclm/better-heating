@@ -11,6 +11,7 @@ from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
@@ -173,8 +174,8 @@ async def websocket_calibration(hass, connection, msg):
     try:
         if entry_id not in hass.data[DOMAIN]["entries"]:
             raise ValueError("Heating system is not loaded")
-        if action != "view":
-            connection.require_admin()
+        if action != "view" and (connection.user is None or not connection.user.is_admin):
+            raise Unauthorized
         incomplete = None
         if action == "prepare":
             await manager.prepare(entry_id, msg.get("entity_ids", []), msg.get("pause_learning", False))
@@ -212,7 +213,8 @@ async def websocket_calibration(hass, connection, msg):
 @websocket_api.async_response
 async def websocket_fix_health(hass, connection, msg):
     """Apply an explicitly selected, supported health fix."""
-    connection.require_admin()
+    if connection.user is None or not connection.user.is_admin:
+        raise Unauthorized
     runtime = hass.data[DOMAIN]
     try:
         if msg["entry_id"] not in runtime["entries"]:
