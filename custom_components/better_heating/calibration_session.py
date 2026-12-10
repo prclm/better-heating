@@ -396,7 +396,7 @@ class CalibrationManager:
                     within = difference <= active["tolerances"][category] + 1e-9
                     previous = active["seen_targets"].get(key)
                     if key not in active["confirmations"]:
-                        active["confirmations"][key] = within
+                        active["confirmations"][key] = False
                     elif previous is not None and not math.isclose(previous, target, abs_tol=1e-9) and not within:
                         active["confirmations"][key] = False
                     active["seen_targets"][key] = target

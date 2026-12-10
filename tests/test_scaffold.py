@@ -675,7 +675,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(id="two", name="Two", temperature_entity_id="sensor.two"),
         ]
         states = {}
-        for entity_id, value in (("sensor.one", 20), ("sensor.two", 22), ("sensor.extra", 21)):
+        for entity_id, value in (("sensor.one", 20), ("sensor.two", 22), ("sensor.extra", 20)):
             self.entities[entity_id] = SimpleNamespace(
                 entity_id=entity_id, platform="mqtt", domain="sensor", area_id=None,
                 device_id=None, name=entity_id, original_name=None, disabled_by=None,
@@ -695,6 +695,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.refresh_live("one")
         session = manager.view("one")["session"]
         self.assertFalse(session["confirmations"]["temperature:sensor.one"])
+        self.assertFalse(session["confirmations"]["temperature:sensor.extra"])
         await manager.live_confirm("one", "sensor.one", "temperature", True)
         await manager.live_confirm("one", "sensor.two", "temperature", True)
         states["sensor.two"].state = "unavailable"
@@ -712,6 +713,39 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(incomplete, [{"zone_id": "z", "area_id": "two", "category": "temperature"}])
         self.assertIn("last", reloaded.group("one", "z", "one", "temperature"))
         self.assertNotIn("last", reloaded.group("one", "z", "two", "temperature"))
+
+    async def test_live_single_sensor_requires_explicit_confirmation(self):
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one")]
+        self.entities["sensor.one"] = SimpleNamespace(
+            entity_id="sensor.one", platform="mqtt", domain="sensor", area_id=None,
+            device_id=None, name="Sensor", original_name=None, disabled_by=None,
+            unique_id="sensor.one", device_class="temperature",
+        )
+        self.hass.states.get = lambda entity_id: SimpleNamespace(
+            state="20", attributes={"unit_of_measurement": "°C", "device_class": "temperature"},
+        ) if entity_id == "sensor.one" else None
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+
+        await manager.begin_live("one", False)
+        await manager.refresh_live("one")
+        self.assertFalse(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        incomplete = await manager.finish_live("one")
+        self.assertEqual(incomplete, [{"zone_id": "z", "area_id": "one", "category": "temperature"}])
+        self.assertNotIn("last", manager.group("one", "z", "one", "temperature"))
+
+        await manager.begin_live("one", False)
+        await manager.refresh_live("one")
+        await manager.live_confirm("one", "sensor.one", "temperature", True)
+        await manager.refresh_live("one")
+        self.assertTrue(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        self.assertEqual(await manager.finish_live("one"), [])
+        self.assertIn("last", manager.group("one", "z", "one", "temperature"))
 
     async def test_calibration_session_persists_and_only_marks_completed_groups(self):
         from datetime import timedelta
