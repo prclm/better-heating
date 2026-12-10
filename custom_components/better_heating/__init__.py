@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 
 import probatio
@@ -28,6 +29,10 @@ FRONTEND_DIR = Path(__file__).parent / "frontend"
 STATIC_REGISTERED = f"{DOMAIN}_static_registered"
 REGISTERED = f"{DOMAIN}_websocket_registered"
 PLATFORMS = [Platform.SENSOR, Platform.NUMBER]
+
+
+def _panel_digest():
+    return sha256((FRONTEND_DIR / "panel.js").read_bytes()).hexdigest()[:16]
 
 
 def _model(entry):
@@ -155,6 +160,7 @@ async def websocket_systems(hass, connection, msg):
     probatio.Required("entry_id"): str,
     probatio.Required("action"): str,
     probatio.Optional("entity_id"): str,
+    probatio.Optional("entity_ids"): [str],
     probatio.Optional("category"): str,
     probatio.Optional("method"): str,
     probatio.Optional("reference"): object,
@@ -175,6 +181,8 @@ async def websocket_calibration(hass, connection, msg):
         if action != "view" and (connection.user is None or not connection.user.is_admin):
             raise Unauthorized
         incomplete = None
+        if action == "prepare":
+            raise ValueError("This calibration panel is outdated. Reload the browser to load the live calibration panel.")
         if action == "begin_live":
             await manager.begin_live(entry_id, msg.get("pause_learning", False))
         elif action in ("add_live", "remove_live"):
@@ -256,13 +264,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 hass, refresh_health, timedelta(minutes=5)
             )
             integration = await async_get_integration(hass, DOMAIN)
+            digest = await hass.async_add_executor_job(_panel_digest)
             await panel_custom.async_register_panel(
                 hass,
                 frontend_url_path=PANEL_URL_PATH,
                 webcomponent_name="better-heating-panel",
                 sidebar_title="Better Heating",
                 sidebar_icon="mdi:radiator",
-                module_url=f"{PANEL_STATIC_URL}/panel.js?v={integration.version}",
+                module_url=f"{PANEL_STATIC_URL}/panel.js?v={integration.version}-{digest}",
             )
         _sync_devices(hass, entry)
         _remove_obsolete_calibration_entities(hass, entry)

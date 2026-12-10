@@ -199,7 +199,7 @@ test("starts live calibration and renders sorted sensor rows", async () => {
   assert.deepEqual(rows.map((item) => item.children[0].children[1].textContent.split(" ")[1]),
     ["low-far", "low-near", "equal", "high-near", "high"]);
   assert.match(rows[0].textContent, /updated \d+s ago/);
-  assert.match(panel.shadowRoot.innerHTML, /label\.cal-row\s*\{\s*display:\s*block/);
+  assert.match(panel.shadowRoot.innerHTML, /\.cal-row\s*\{[^}]*display:\s*block/);
 });
 
 test("keeps in-progress reference input during live refresh", async () => {

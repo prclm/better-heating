@@ -55,8 +55,7 @@ class BetterHeatingPanel extends HTMLElement {
         .edit-link { font-size: 14px; }
         .cal-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
         .cal-controls input, .cal-controls select, .cal-controls button { font: inherit; padding: 6px; }
-        .cal-row { border-bottom: 1px solid var(--divider-color); padding: 10px 0; }
-        label.cal-row { display: block; }
+        .cal-row { border-bottom: 1px solid var(--divider-color); display: block; padding: 10px 0; }
       </style>
       <header>
         <button type="button" aria-label="Toggle navigation menu">&#9776;</button>
