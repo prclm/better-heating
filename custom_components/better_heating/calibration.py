@@ -19,7 +19,7 @@ def eligible_sensors(model, entities, areas):
                 if not entity_id:
                     continue
                 entity = entities_by_id.get(entity_id)
-                item = participants.setdefault(entity_id, {
+                item = participants.setdefault((entity_id, category), {
                     "entity_id": entity_id,
                     "name": entity["name"] if entity else entity_id,
                     "category": category,
@@ -27,7 +27,7 @@ def eligible_sensors(model, entities, areas):
                     "associations": [],
                 })
                 association = {"zone_id": zone["id"], "area_id": area_id}
-                if item["category"] == category and association not in item["associations"]:
+                if association not in item["associations"]:
                     item["associations"].append(association)
     return sorted(participants.values(), key=lambda item: (item["name"].casefold(), item["entity_id"]))
 

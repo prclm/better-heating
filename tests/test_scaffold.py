@@ -734,6 +734,38 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.finish("one")
         self.assertIn("last", manager.view("one")["groups"]["z:room:temperature"])
 
+    async def test_shared_entity_calibrates_its_valid_category(self):
+        from datetime import timedelta
+
+        model = {"name": "House", "generators": [], "circuits": [],
+                 "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="room", name="Room", temperature_entity_id="sensor.shared",
+                                      humidity_entity_id="sensor.shared")]
+        state = SimpleNamespace(state="45", attributes={"unit_of_measurement": "%"})
+        self.hass.states.get = lambda entity_id: state if entity_id == "sensor.shared" else None
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        session_module = importlib.import_module(manager.__class__.__module__)
+        for category, value, unit, other in (
+            ("humidity", "45", "%", "temperature"), ("temperature", "20", "°C", "humidity"),
+        ):
+            with self.subTest(category=category):
+                state.state = value
+                state.attributes["unit_of_measurement"] = unit
+                await manager.prepare("one", ["sensor.shared"])
+                self.assertEqual({item["category"] for item in manager.view("one")["session"]["participants"]},
+                                 {"temperature", "humidity"})
+                await manager.start_timer("one", (session_module.utc_now() + timedelta(hours=1)).isoformat())
+                await manager.capture()
+                await manager.set_reference("one", category, "manual", reference=float(value), unit=unit)
+                await manager.decide("one", "sensor.shared", "correct")
+                self.assertEqual(await manager.finish("one"), [
+                    {"zone_id": "z", "area_id": "room", "category": other},
+                ])
+                self.assertIn("last", manager.view("one")["groups"][f"z:room:{category}"])
+
     async def test_sonoff_automatic_offset_is_confirmed_and_guarded(self):
         from datetime import datetime, timedelta, timezone
 
@@ -819,7 +851,9 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.view("one")["session"]["decisions"]["sensor.room"], "applied")
         with self.assertRaisesRegex(ValueError, "already attempted"):
             await manager.apply_automatic("one", "sensor.room", proposal)
-        self.assertEqual(await manager.finish("one"), [])
+        self.assertEqual(await manager.finish("one"), [
+            {"zone_id": "z", "area_id": "room", "category": "humidity"},
+        ])
         states["sensor.room"].last_reported = initial + timedelta(seconds=4)
         await manager.prepare("one", ["sensor.room"])
         await manager.start_timer("one", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
@@ -1192,6 +1226,17 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["errors"]["base"], "not_available")
         with self.assertRaisesRegex(ValueError, "no longer available"):
             health.apply_area_sensor("one", warning["id"], "sensor.other")
+        for state_value in ("unknown", "unavailable"):
+            self.hass.states.get = lambda entity_id: SimpleNamespace(
+                state=state_value, attributes={"device_class": "temperature"}
+            ) if entity_id == "sensor.room" else None
+            health.refresh()
+            self.assertFalse(any(item["action"] == "area_sensor" for item in health.warnings["one"]))
+            with self.assertRaisesRegex(ValueError, "no longer available"):
+                health.apply_area_sensor("one", warning["id"], "sensor.room")
+        self.hass.states.get = lambda entity_id: SimpleNamespace(
+            state="20", attributes={"device_class": "temperature"}
+        ) if entity_id == "sensor.room" else None
         self.assertEqual((await repair.async_step_init({"entity_id": "sensor.room"}))["type"], "create_entry")
         self.assertEqual(self.areas[0].temperature_entity_id, "sensor.room")
         self.assertNotIn(warning["id"], {item["id"] for item in health.warnings["one"]})

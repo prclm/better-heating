@@ -275,14 +275,14 @@ class BetterHeatingPanel extends HTMLElement {
       pauseLabel.append(pauseLearning);
       element(pauseLabel, "span", " Pause learning for associated Better Thermostat thermostats");
       button(root, "Start preparation", () => this.calibrationAction("prepare", {
-        entity_ids: [...checks].filter(([, items]) => items[0].checked).map(([id]) => id),
+        entity_ids: [...checks].filter(([, items]) => items.some((item) => item.checked)).map(([id]) => id),
         pause_learning: pauseLearning.checked,
       }));
       return;
     }
     if (session.phase === "preparation" || session.phase === "missed") {
       if (session.error) element(root, "p", session.error, "error");
-      element(root, "p", `${session.participants.length} sensors selected. Gather them together before starting the timer.`);
+      element(root, "p", `${new Set(session.participants.map((item) => item.entity_id)).size} sensors selected. Gather them together before starting the timer.`);
     }
     if (session.phase === "waiting") {
       element(root, "p", `Timer ends ${new Date(session.end).toLocaleString()}. The session remains active if the panel closes.`);
@@ -356,7 +356,7 @@ class BetterHeatingPanel extends HTMLElement {
         element(root, "p", "Actual → correction → target", "hint");
         for (const reading of readings) {
           const row = element(root, "div", "", "cal-row");
-          const result = session.results.find((item) => item.entity_id === reading.entity_id);
+          const result = !reading.error && session.results.find((item) => item.entity_id === reading.entity_id);
           const formatted = (number) => Number(number.toFixed(2)).toString();
           element(row, "p", reading.error
             ? `${reading.name} (${reading.entity_id}): ${reading.error}`

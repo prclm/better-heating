@@ -64,6 +64,21 @@ class CalibrationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             calibration.compare(readings, "temperature", "manual", reference=float("nan"), unit="°C")
 
+    def test_preserves_shared_entity_associations_per_category(self):
+        model = {"zones": [{"id": "z1", "area_ids": ["one", "two"]},
+                           {"id": "z2", "area_ids": ["one"]}]}
+        areas = [
+            {"id": "one", "temperature_entity_id": "sensor.shared", "humidity_entity_id": "sensor.shared"},
+            {"id": "two", "humidity_entity_id": "sensor.shared"},
+        ]
+        result = calibration.eligible_sensors(model, [], areas)
+        by_category = {item["category"]: item for item in result}
+        self.assertEqual(set(by_category), {"temperature", "humidity"})
+        self.assertEqual(calibration.associations(by_category["temperature"]), {("z1", "one"), ("z2", "one")})
+        self.assertEqual(calibration.associations(by_category["humidity"]), {
+            ("z1", "one"), ("z1", "two"), ("z2", "one"),
+        })
+
     def test_invalid_snapshots_and_ignored_sensors_do_not_calibrate_area(self):
         participants = [
             {"entity_id": "sensor.one", "category": "humidity", "area_id": "a",
