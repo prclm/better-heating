@@ -4,27 +4,39 @@ import math
 from datetime import datetime, timezone
 
 
-def eligible_sensors(model, entities):
-    """Find area-assigned sensors in the configured heating zones."""
-    zones_by_area = {}
+def eligible_sensors(model, entities, areas):
+    """Find sensors explicitly selected in areas of configured heating zones."""
+    areas_by_id = {area["id"]: area for area in areas}
+    entities_by_id = {entity["entity_id"]: entity for entity in entities}
+    participants = {}
     for zone in model.get("zones", []):
         for area_id in zone.get("area_ids", []):
-            zones_by_area.setdefault(area_id, []).append(zone["id"])
-    result = []
-    for entity in entities:
-        category = entity.get("device_class")
-        area = entity.get("area_id")
-        if entity.get("domain") != "sensor" or category not in ("temperature", "humidity") or area not in zones_by_area:
-            continue
-        result.append({
-            "entity_id": entity["entity_id"],
-            "name": entity["name"],
-            "area_id": area,
-            "zone_ids": sorted(set(zones_by_area[area])),
-            "category": category,
-            "disabled": entity["disabled"],
-        })
-    return sorted(result, key=lambda item: (item["area_id"], item["name"].casefold(), item["entity_id"]))
+            area = areas_by_id.get(area_id)
+            if not area:
+                continue
+            for category in ("temperature", "humidity"):
+                entity_id = area.get(f"{category}_entity_id")
+                if not entity_id:
+                    continue
+                entity = entities_by_id.get(entity_id)
+                item = participants.setdefault((entity_id, category), {
+                    "entity_id": entity_id,
+                    "name": entity["name"] if entity else entity_id,
+                    "category": category,
+                    "disabled": entity["disabled"] if entity else False,
+                    "associations": [],
+                })
+                association = {"zone_id": zone["id"], "area_id": area_id}
+                if association not in item["associations"]:
+                    item["associations"].append(association)
+    return sorted(participants.values(), key=lambda item: (item["name"].casefold(), item["entity_id"]))
+
+
+def associations(reading):
+    """Read current and previously persisted participant associations."""
+    if "associations" in reading:
+        return {(item["zone_id"], item["area_id"]) for item in reading["associations"]}
+    return {(zone, reading["area_id"]) for zone in reading["zone_ids"]}
 
 
 def _number(value):
@@ -130,8 +142,8 @@ def completed_groups(readings, decisions):
     """Return zone/area/category groups where every participating sensor is confirmed."""
     groups = {}
     for reading in readings:
-        for zone_id in reading["zone_ids"]:
-            key = (zone_id, reading["area_id"], reading["category"])
+        for zone_id, area_id in associations(reading):
+            key = (zone_id, area_id, reading["category"])
             groups.setdefault(key, []).append(reading)
     return [
         key for key, items in groups.items()

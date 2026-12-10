@@ -14,9 +14,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 
-from .calibration import compare, completed_groups, eligible_sensors, snapshot, utc_now
+from .calibration import associations, compare, completed_groups, eligible_sensors, snapshot, utc_now
 from .const import DOMAIN
-from .onboarding import discover_entities
+from .onboarding import discover_areas, discover_entities
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ class CalibrationManager:
         model = self.get_model(entry_id)
         if model is None:
             raise ValueError("Heating system is unavailable")
-        return eligible_sensors(model, discover_entities(self.hass))
+        return eligible_sensors(model, discover_entities(self.hass), discover_areas(self.hass)[0])
 
     def view(self, entry_id):
         state = self.data["entries"].get(entry_id, {})
@@ -149,7 +149,8 @@ class CalibrationManager:
         registry = er.async_get(self.hass)
         entities = registry.entities.values()
         source = next((item for item in entities if item.entity_id == entity_id), None)
-        reading = next((item for item in session["readings"] if item["entity_id"] == entity_id), None)
+        reading = next((item for item in session["readings"]
+                        if item["entity_id"] == entity_id and not item.get("error")), None)
         if not source or not reading or source.platform != "mqtt" or not source.device_id or source.disabled_by:
             return None
         device = dr.async_get(self.hass).async_get(source.device_id)
@@ -178,13 +179,12 @@ class CalibrationManager:
     def _automatic_proposal(self, session, entity_id, target):
         if entity_id in session.get("write_attempts", {}):
             raise ValueError("A write was already attempted; verify the device or repeat the measurement.")
-        reading = next(item for item in session["readings"] if item["entity_id"] == entity_id)
+        reading = next(item for item in session["readings"] if item["entity_id"] == entity_id and not item.get("error"))
         result = next(item for item in session["results"] if item["entity_id"] == entity_id)
         eligible = next((item for item in self.participants(session["entry_id"])
-                         if item["entity_id"] == entity_id), None)
-        if (not eligible or eligible["disabled"] or eligible["area_id"] != reading["area_id"]
-                or eligible["category"] != reading["category"]
-                or eligible["zone_ids"] != reading["zone_ids"]):
+                         if item["entity_id"] == entity_id and item["category"] == reading["category"]), None)
+        if (not eligible or eligible["disabled"] or eligible["category"] != reading["category"]
+                or associations(eligible) != associations(reading)):
             raise ValueError("Sensor assignment changed; repeat the measurement.")
         live = snapshot([reading], self.hass.states)[0]
         if live["error"] or live["unit"] != reading["unit"] or live["value"] != reading["value"]:
@@ -316,18 +316,16 @@ class CalibrationManager:
                 raise ValueError("A calibration session is already active")
             if not entity_ids or len(entity_ids) != len(set(entity_ids)):
                 raise ValueError("Select one or more distinct sensors")
-            available = {
-                item["entity_id"]: item
-                for item in snapshot(self.participants(entry_id), self.hass.states)
-            }
-            if any(entity_id not in available or available[entity_id]["error"] for entity_id in entity_ids):
+            available = snapshot(self.participants(entry_id), self.hass.states)
+            if any(not any(item["entity_id"] == entity_id and not item["error"] for item in available)
+                   for entity_id in entity_ids):
                 raise ValueError("A selected sensor is not available for calibration")
             switches = self._learning_switches(entity_ids) if pause_learning else []
             updated = deepcopy(self.data)
             updated["session"] = {
                 "entry_id": entry_id,
                 "phase": "preparation",
-                "participants": [available[entity_id] for entity_id in entity_ids],
+                "participants": [item for item in available if item["entity_id"] in entity_ids],
                 "readings": [], "references": {}, "results": [], "decisions": {},
                 "end": None, "error": None, "learning_switches": switches,
             }
@@ -505,10 +503,11 @@ class CalibrationManager:
             else:
                 updated_session["decisions"][entity_id] = decision
             if decision in ("ignored", "include"):
-                category = next(item["category"] for item in session["readings"] if item["entity_id"] == entity_id)
-                affected = {item["entity_id"] for item in session["readings"] if item["category"] == category}
+                categories = {item["category"] for item in session["readings"] if item["entity_id"] == entity_id}
+                affected = {item["entity_id"] for item in session["readings"] if item["category"] in categories}
                 updated_session["results"] = [item for item in session["results"] if item["entity_id"] not in affected]
-                updated_session["references"].pop(category, None)
+                for category in categories:
+                    updated_session["references"].pop(category, None)
                 for other in affected - {entity_id}:
                     if updated_session["decisions"].get(other) != "ignored":
                         updated_session["decisions"].pop(other, None)
@@ -531,21 +530,21 @@ class CalibrationManager:
             updated = deepcopy(self.data)
             entry = updated["entries"].setdefault(entry_id, {"groups": {}})
             now = utc_now().isoformat()
-            eligible = {item["entity_id"]: item for item in self.participants(entry_id)}
+            eligible = {(item["entity_id"], item["category"]): item for item in self.participants(entry_id)}
             all_groups = {
-                (zone, item["area_id"], item["category"])
-                for item in session["readings"] for zone in item["zone_ids"]
+                (zone, area, item["category"])
+                for item in session["readings"] for zone, area in associations(item)
             }
             completed = set()
             for zone, area, category in completed_groups(session["readings"], session["decisions"]):
                 relevant = [
                     item for item in session["readings"]
-                    if item["area_id"] == area and item["category"] == category and zone in item["zone_ids"]
+                    if (zone, area) in associations(item) and item["category"] == category
                 ]
                 still_assigned = all(
-                    (sensor := eligible.get(item["entity_id"])) is not None
-                    and sensor["area_id"] == area and sensor["category"] == category
-                    and zone in sensor["zone_ids"] and not sensor["disabled"]
+                    (sensor := eligible.get((item["entity_id"], category))) is not None
+                    and (zone, area) in associations(sensor)
+                    and not sensor["disabled"]
                     for item in relevant
                 )
                 if (zone, area) in current and still_assigned:

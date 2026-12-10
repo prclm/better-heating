@@ -157,7 +157,10 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
                 Platform=SimpleNamespace(SENSOR="sensor", NUMBER="number"),
             ),
             "homeassistant.core": SimpleNamespace(HomeAssistant=object, callback=lambda fn: fn),
-            "homeassistant.exceptions": SimpleNamespace(HomeAssistantError=type("HomeAssistantError", (Exception,), {})),
+            "homeassistant.exceptions": SimpleNamespace(
+                HomeAssistantError=type("HomeAssistantError", (Exception,), {}),
+                Unauthorized=type("Unauthorized", (Exception,), {}),
+            ),
             "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
             "homeassistant.helpers.device_registry": registry_module,
             "homeassistant.helpers.area_registry": SimpleNamespace(
@@ -665,11 +668,14 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
 
         model = {
             "name": "House", "generators": [], "circuits": [],
-            "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}],
+            "zones": [{"id": "z", "name": "Room", "area_ids": ["room", "room2"]}],
         }
         entry = self.entry("one", model)
         self.entries = [entry]
-        self.areas = [SimpleNamespace(id="room", name="Room")]
+        self.areas = [
+            SimpleNamespace(id="room", name="Room", temperature_entity_id="sensor.one"),
+            SimpleNamespace(id="room2", name="Room 2", temperature_entity_id="sensor.two"),
+        ]
         for entity_id in ("sensor.one", "sensor.two"):
             self.entities[entity_id] = SimpleNamespace(
                 entity_id=entity_id, platform="mqtt", domain="sensor", area_id="room",
@@ -709,9 +715,11 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.set_reference("one", "temperature", "master", master="sensor.one")
         await manager.decide("one", "sensor.one", "correct")
         await manager.decide("one", "sensor.two", "ignored")
+        await manager.set_reference("one", "temperature", "master", master="sensor.one")
+        await manager.decide("one", "sensor.one", "correct")
         incomplete = await manager.finish("one")
-        self.assertEqual(incomplete, [{"zone_id": "z", "area_id": "room", "category": "temperature"}])
-        self.assertEqual(manager.view("one")["groups"], {})
+        self.assertEqual(incomplete, [{"zone_id": "z", "area_id": "room2", "category": "temperature"}])
+        self.assertIn("last", manager.view("one")["groups"]["z:room:temperature"])
         await manager.prepare("one", list(states))
         await manager.start_timer("one", deadline)
         await manager.capture()
@@ -722,9 +730,41 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(OSError, "disk full"):
                 await manager.finish("one")
         self.assertEqual(manager.view("one")["session"]["phase"], "results")
-        self.assertEqual(manager.view("one")["groups"], {})
+        self.assertNotIn("z:room2:temperature", manager.view("one")["groups"])
         await manager.finish("one")
         self.assertIn("last", manager.view("one")["groups"]["z:room:temperature"])
+
+    async def test_shared_entity_calibrates_its_valid_category(self):
+        from datetime import timedelta
+
+        model = {"name": "House", "generators": [], "circuits": [],
+                 "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="room", name="Room", temperature_entity_id="sensor.shared",
+                                      humidity_entity_id="sensor.shared")]
+        state = SimpleNamespace(state="45", attributes={"unit_of_measurement": "%"})
+        self.hass.states.get = lambda entity_id: state if entity_id == "sensor.shared" else None
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        session_module = importlib.import_module(manager.__class__.__module__)
+        for category, value, unit, other in (
+            ("humidity", "45", "%", "temperature"), ("temperature", "20", "°C", "humidity"),
+        ):
+            with self.subTest(category=category):
+                state.state = value
+                state.attributes["unit_of_measurement"] = unit
+                await manager.prepare("one", ["sensor.shared"])
+                self.assertEqual({item["category"] for item in manager.view("one")["session"]["participants"]},
+                                 {"temperature", "humidity"})
+                await manager.start_timer("one", (session_module.utc_now() + timedelta(hours=1)).isoformat())
+                await manager.capture()
+                await manager.set_reference("one", category, "manual", reference=float(value), unit=unit)
+                await manager.decide("one", "sensor.shared", "correct")
+                self.assertEqual(await manager.finish("one"), [
+                    {"zone_id": "z", "area_id": "room", "category": other},
+                ])
+                self.assertIn("last", manager.view("one")["groups"][f"z:room:{category}"])
 
     async def test_sonoff_automatic_offset_is_confirmed_and_guarded(self):
         from datetime import datetime, timedelta, timezone
@@ -735,7 +775,8 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         }
         entry = self.entry("one", model)
         self.entries = [entry]
-        self.areas = [SimpleNamespace(id="room", name="Room")]
+        self.areas = [SimpleNamespace(id="room", name="Room", temperature_entity_id="sensor.room",
+                                      humidity_entity_id="sensor.room")]
         self.registry.devices["airguard"] = SimpleNamespace(
             id="airguard", area_id="room", manufacturer="SONOFF", model_id="SNZB-02B",
             identifiers={("mqtt", "zigbee2mqtt_0x123")}, name="AirGuard", name_by_user=None,
@@ -810,7 +851,9 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manager.view("one")["session"]["decisions"]["sensor.room"], "applied")
         with self.assertRaisesRegex(ValueError, "already attempted"):
             await manager.apply_automatic("one", "sensor.room", proposal)
-        self.assertEqual(await manager.finish("one"), [])
+        self.assertEqual(await manager.finish("one"), [
+            {"zone_id": "z", "area_id": "room", "category": "humidity"},
+        ])
         states["sensor.room"].last_reported = initial + timedelta(seconds=4)
         await manager.prepare("one", ["sensor.room"])
         await manager.start_timer("one", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
@@ -854,6 +897,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.hass.services.async_call.assert_not_called()
         await manager.cancel("one")
         self.entities["sensor.room"].unique_id = "0x123_humidity_zigbee2mqtt"
+        self.areas[0].temperature_entity_id = None
         self.registry.devices["airguard"].model_id = "SNZB-02B"
         self.entities["sensor.room"].device_class = "humidity"
         self.entities["number.offset"].unique_id = "0x123_humidity_calibration_zigbee2mqtt"
@@ -876,10 +920,11 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         from datetime import timedelta
 
         model = {"name": "House", "generators": [], "circuits": [],
-                 "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}]}
+                 "zones": [{"id": "z", "name": "Room", "area_ids": ["one", "two", "bad"]}]}
         entry = self.entry("one", model)
         self.entries = [entry]
-        self.areas = [SimpleNamespace(id="room", name="Room")]
+        self.areas = [SimpleNamespace(id=name, name=name, temperature_entity_id=f"sensor.{name}")
+                      for name in ("one", "two", "bad")]
         states = {}
         for name, value in (("one", "20"), ("two", "22"), ("bad", "90")):
             entity_id = f"sensor.{name}"
@@ -919,7 +964,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         await manager.set_reference("one", "temperature", "mean")
         await manager.decide("one", "sensor.one", "ignored")
         self.assertEqual(manager.view("one")["session"]["results"], [])
-        self.assertEqual(len(await manager.finish("one")), 1)
+        self.assertEqual(len(await manager.finish("one")), 3)
 
     async def test_removing_entry_retains_learning_recovery_issue(self):
         import asyncio
@@ -990,7 +1035,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             data={"temperature_sensor": "sensor.room"}, options={},
         )
         self.entries = [entry, bt]
-        self.areas = [SimpleNamespace(id="room", name="Room")]
+        self.areas = [SimpleNamespace(id="room", name="Room", temperature_entity_id="sensor.room")]
         self.entities = {
             "sensor.room": SimpleNamespace(
                 entity_id="sensor.room", platform="mqtt", domain="sensor", area_id="room",
@@ -1084,7 +1129,7 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         }
         entry = self.entry("one", model)
         self.entries = [entry]
-        self.areas = [SimpleNamespace(id="room", name="Room")]
+        self.areas = [SimpleNamespace(id="room", name="Room", temperature_entity_id="sensor.room")]
         self.entities["sensor.room"] = SimpleNamespace(
             entity_id="sensor.room", platform="mqtt", domain="sensor", area_id="room",
             device_id=None, name="Room", original_name=None, disabled_by=None,
@@ -1162,6 +1207,10 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
             device_id=None, name="Room", original_name=None, disabled_by=None,
             unique_id="room", device_class="temperature",
         )
+        self.hass.states.get = lambda entity_id: (
+            SimpleNamespace(state="20", attributes={"device_class": "temperature"})
+            if entity_id == "sensor.room" else None
+        )
         await self.integration.async_setup_entry(self.hass, entry)
         health = self.hass.data["better_heating"]["health"]
         warning = next(item for item in health.warnings["one"] if item["action"] == "area_sensor")
@@ -1177,11 +1226,61 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid["errors"]["base"], "not_available")
         with self.assertRaisesRegex(ValueError, "no longer available"):
             health.apply_area_sensor("one", warning["id"], "sensor.other")
+        for state_value in ("unknown", "unavailable"):
+            self.hass.states.get = lambda entity_id: SimpleNamespace(
+                state=state_value, attributes={"device_class": "temperature"}
+            ) if entity_id == "sensor.room" else None
+            health.refresh()
+            self.assertFalse(any(item["action"] == "area_sensor" for item in health.warnings["one"]))
+            with self.assertRaisesRegex(ValueError, "no longer available"):
+                health.apply_area_sensor("one", warning["id"], "sensor.room")
+        self.hass.states.get = lambda entity_id: SimpleNamespace(
+            state="20", attributes={"device_class": "temperature"}
+        ) if entity_id == "sensor.room" else None
         self.assertEqual((await repair.async_step_init({"entity_id": "sensor.room"}))["type"], "create_entry")
         self.assertEqual(self.areas[0].temperature_entity_id, "sensor.room")
         self.assertNotIn(warning["id"], {item["id"] for item in health.warnings["one"]})
         with self.assertRaisesRegex(ValueError, "no longer available"):
             health.apply_area_sensor("one", warning["id"], "sensor.room")
+
+    async def test_websocket_admin_can_prepare_and_fix_area_nonadmin_cannot_write(self):
+        model = {"name": "House", "generators": [], "circuits": [],
+                 "zones": [{"id": "z", "name": "Room", "area_ids": ["room"]}]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [SimpleNamespace(id="room", name="Room", temperature_entity_id=None)]
+        self.entities["sensor.room"] = SimpleNamespace(
+            entity_id="sensor.room", platform="mqtt", domain="sensor", area_id="room",
+            device_id=None, name="Room", original_name=None, disabled_by=None,
+            unique_id="room", device_class="temperature",
+        )
+        self.hass.states.get = lambda entity_id: (
+            SimpleNamespace(state="20", attributes={"unit_of_measurement": "°C", "device_class": "temperature"})
+            if entity_id == "sensor.room" else None
+        )
+        await self.integration.async_setup_entry(self.hass, entry)
+        warning = next(item for item in self.hass.data["better_heating"]["health"].warnings["one"]
+                       if item["action"] == "area_sensor")
+        connection = SimpleNamespace(user=SimpleNamespace(is_admin=True), send_result=Mock(), send_error=Mock())
+        fix = {"id": 1, "entry_id": "one", "issue_id": warning["id"], "entity_id": "sensor.room"}
+        await self.integration.websocket_fix_health(self.hass, connection, fix)
+        self.assertEqual(self.areas[0].temperature_entity_id, "sensor.room")
+        await self.integration.websocket_calibration(self.hass, connection, {
+            "id": 2, "entry_id": "one", "action": "prepare", "entity_ids": ["sensor.room"],
+        })
+        self.assertEqual(connection.send_result.call_args.args[1]["session"]["phase"], "preparation")
+        connection.user.is_admin = False
+        unauthorized = sys.modules["homeassistant.exceptions"].Unauthorized
+        with self.assertRaises(unauthorized):
+            await self.integration.websocket_calibration(self.hass, connection, {
+                "id": 3, "entry_id": "one", "action": "cancel",
+            })
+        with self.assertRaises(unauthorized):
+            await self.integration.websocket_fix_health(self.hass, connection, fix)
+        await self.integration.websocket_calibration(self.hass, connection, {
+            "id": 4, "entry_id": "one", "action": "view",
+        })
+        self.assertEqual(connection.send_result.call_args.args[1]["session"]["phase"], "preparation")
 
     async def test_dashboard_returns_only_entities_from_linked_devices_and_selected_sources(self):
         model = {

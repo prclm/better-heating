@@ -116,6 +116,9 @@ def warnings_for_entry(hass, entry, model, manager):
                         for item in entities
                         if item["area_id"] == area_id and item["domain"] == "sensor"
                         and item["device_class"] == category and not item["disabled"]
+                        and (state := hass.states.get(item["entity_id"])) is not None
+                        and state.state not in ("unknown", "unavailable")
+                        and state.attributes.get("device_class") == category
                     ]
                     candidates.sort(key=lambda item: (item["name"].casefold(), item["entity_id"]))
                     fix = {"area_id": area_id, "category": category, "candidates": candidates} if candidates else None

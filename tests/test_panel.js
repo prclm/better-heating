@@ -199,6 +199,35 @@ test("shows calibration corrections and sends explicit per-sensor decisions", as
   assert.equal(calls[2].entity_id, "sensor.room");
 });
 
+test("groups configured area sensors by zone and synchronizes shared selection", async () => {
+  const panel = new global.Panel();
+  const calls = [];
+  panel._calEntry = "one";
+  panel.data = {
+    systems: [{ entry_id: "one", model: { zones: [{ id: "z1", name: "Living" }, { id: "z2", name: "Office" }] } }],
+    areas: [{ id: "a1", name: "Lounge" }, { id: "a2", name: "Study" }],
+  };
+  panel._hass = { callWS: async (message) => { calls.push(message); return { busy: true }; } };
+  panel.renderCalibration({ busy: false, session: null, participants: [
+    { entity_id: "sensor.shared", name: "Temperature", category: "temperature", error: "Unsupported temperature unit",
+      associations: [{ zone_id: "z1", area_id: "a1" }] },
+    { entity_id: "sensor.shared", name: "Humidity", category: "humidity", error: null,
+      associations: [{ zone_id: "z1", area_id: "a1" }, { zone_id: "z2", area_id: "a2" }] },
+  ] });
+  const root = panel.shadowRoot.querySelector("#cal-content");
+  const all = (element) => [element, ...element.children.flatMap(all)];
+  assert.match(root.textContent, /Living/);
+  assert.match(root.textContent, /Office/);
+  const checks = all(root).filter((item) => item.tagName === "input" && item.type === "checkbox");
+  checks[1].checked = true;
+  checks[1].listeners.change({ target: checks[1] });
+  assert.equal(checks[0].checked, false);
+  assert.equal(checks[2].checked, true);
+  all(root).find((item) => item.textContent === "Start preparation").click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls[0].entity_ids, ["sensor.shared"]);
+});
+
 test("renders system health warnings and calibration action", () => {
   const panel = new global.Panel();
   panel.data = { health: { one: [{ entry_id: "one", message: "Calibration is due.", action: "calibration" }] } };

@@ -242,33 +242,47 @@ class BetterHeatingPanel extends HTMLElement {
     if (!session) {
       element(root, "h3", "Select sensors");
       const controls = element(root, "div", "", "cal-controls");
-      const checks = [];
-      button(controls, "Select all", () => checks.forEach((item) => { item.checked = !item.disabled; }));
-      button(controls, "Unselect all", () => checks.forEach((item) => { item.checked = false; }));
-      for (const sensor of state.participants) {
-        const label = element(root, "label", "", "cal-row");
-        const check = document.createElement("input");
-        check.type = "checkbox";
-        check.disabled = Boolean(sensor.error);
-        label.append(check);
-        element(label, "span", ` ${sensor.name} (${sensor.entity_id}) · ${sensor.area_id} · ${sensor.category}${sensor.error ? ` · ${sensor.error}` : ""}`);
-        checks.push(check);
+      const checks = new Map();
+      const setChecked = (items, checked) => items.forEach((item) => { item.checked = checked && !item.disabled; });
+      button(controls, "Select all", () => checks.forEach((items) => setChecked(items, true)));
+      button(controls, "Unselect all", () => checks.forEach((items) => setChecked(items, false)));
+      const system = this.data?.systems.find((item) => item.entry_id === this._calEntry);
+      const areaNames = new Map((this.data?.areas || []).map((area) => [area.id, area.name]));
+      for (const zone of system?.model?.zones || []) {
+        const sensors = state.participants.filter((sensor) =>
+          sensor.associations?.some((association) => association.zone_id === zone.id));
+        if (!sensors.length) continue;
+        element(root, "h4", zone.name);
+        for (const sensor of sensors) {
+          const label = element(root, "label", "", "cal-row");
+          const check = document.createElement("input");
+          check.type = "checkbox";
+          check.disabled = Boolean(sensor.error);
+          const linked = checks.get(sensor.entity_id) || [];
+          linked.push(check);
+          checks.set(sensor.entity_id, linked);
+          check.addEventListener("change", () => setChecked(linked, check.checked));
+          label.append(check);
+          const areas = sensor.associations.filter((item) => item.zone_id === zone.id)
+            .map((item) => areaNames.get(item.area_id) || item.area_id).join(", ");
+          element(label, "span", ` ${sensor.name} (${sensor.entity_id}) · ${areas} · ${sensor.category}${sensor.error ? ` · ${sensor.error}` : ""}`);
+        }
       }
-      if (!checks.length) element(root, "p", "No temperature or humidity sensors found in configured heating zones.");
+      if (!checks.size) element(root, "p", "No temperature or humidity sensors configured in the areas of these heating zones.");
       const pauseLabel = element(root, "label", "", "cal-row");
       const pauseLearning = document.createElement("input");
       pauseLearning.type = "checkbox";
       pauseLabel.append(pauseLearning);
       element(pauseLabel, "span", " Pause learning for associated Better Thermostat thermostats");
       button(root, "Start preparation", () => this.calibrationAction("prepare", {
-        entity_ids: state.participants.filter((_item, index) => checks[index].checked).map((item) => item.entity_id),
+        entity_ids: [...checks].filter(([, items]) => items.some((item) => item.checked)).map(([id]) => id),
         pause_learning: pauseLearning.checked,
       }));
       return;
     }
     if (session.phase === "preparation" || session.phase === "missed") {
       if (session.error) element(root, "p", session.error, "error");
-      element(root, "p", `${session.participants.length} sensors selected. Gather them together before starting the timer.`);
+      element(root, "p", `${new Set(session.participants.map((item) => item.entity_id)).size} sensors selected. Gather them together before starting the timer.`);
     }
     if (session.phase === "waiting") {
       element(root, "p", `Timer ends ${new Date(session.end).toLocaleString()}. The session remains active if the panel closes.`);
@@ -342,7 +356,7 @@ class BetterHeatingPanel extends HTMLElement {
         element(root, "p", "Actual → correction → target", "hint");
         for (const reading of readings) {
           const row = element(root, "div", "", "cal-row");
-          const result = session.results.find((item) => item.entity_id === reading.entity_id);
+          const result = !reading.error && session.results.find((item) => item.entity_id === reading.entity_id);
           const formatted = (number) => Number(number.toFixed(2)).toString();
           element(row, "p", reading.error
             ? `${reading.name} (${reading.entity_id}): ${reading.error}`
