@@ -338,12 +338,27 @@ class CalibrationManager:
             if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or not math.isfinite(tolerance) or tolerance < 0:
                 raise ValueError("Tolerance must be a non-negative finite number")
             readings = snapshot(session["participants"], self.hass.states)
-            compare(readings, category, method, reference=reference, unit=unit, master=master)
+            results = compare(readings, category, method, reference=reference, unit=unit, master=master)
+            new_reference = {"method": method, "reference": reference, "unit": unit, "master": master}
             updated = deepcopy(self.data)
-            updated["session"]["references"][category] = {
-                "method": method, "reference": reference, "unit": unit, "master": master,
-            }
-            updated["session"]["tolerances"][category] = tolerance
+            active = updated["session"]
+            if (session["references"].get(category) != new_reference
+                    or session["tolerances"][category] != tolerance):
+                by_entity = {item["entity_id"]: item for item in results}
+                for reading in readings:
+                    if reading["category"] != category:
+                        continue
+                    key = f'{category}:{reading["entity_id"]}'
+                    result = by_entity.get(reading["entity_id"])
+                    if result:
+                        target = _canonical(category, result["target"], result["unit"])
+                        difference = abs(_canonical(category, result["actual"], result["unit"]) - target)
+                        active.setdefault("seen_targets", {})[key] = target
+                    if not result or difference > tolerance + 1e-9:
+                        active["confirmations"][key] = False
+                        active.get("confirmed_readings", {}).pop(key, None)
+            active["references"][category] = new_reference
+            active["tolerances"][category] = tolerance
             await self.store.async_save(updated)
             self.data = updated
 

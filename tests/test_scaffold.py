@@ -794,6 +794,69 @@ class ScaffoldTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn({"zone_id": "z", "area_id": "one", "category": "temperature"}, incomplete)
         self.assertNotIn("last", manager.group("one", "z", "one", "temperature"))
 
+    async def test_live_criteria_changes_invalidate_only_affected_confirmations(self):
+        from copy import deepcopy
+
+        model = {"name": "House", "generators": [], "circuits": [], "zones": [
+            {"id": "z", "name": "Room", "area_ids": ["one", "two"]},
+        ]}
+        entry = self.entry("one", model)
+        self.entries = [entry]
+        self.areas = [
+            SimpleNamespace(id="one", name="One", temperature_entity_id="sensor.one",
+                            humidity_entity_id="sensor.humidity"),
+            SimpleNamespace(id="two", name="Two", temperature_entity_id="sensor.two"),
+        ]
+        states = {
+            "sensor.one": SimpleNamespace(state="68.9", attributes={"unit_of_measurement": "°F"}),
+            "sensor.two": SimpleNamespace(state="20", attributes={"unit_of_measurement": "°C"}),
+            "sensor.humidity": SimpleNamespace(state="50", attributes={"unit_of_measurement": "%"}),
+        }
+        self.hass.states.get = states.get
+        await self.integration.async_setup_entry(self.hass, entry)
+        manager = self.hass.data["better_heating"]["calibration"]
+        await manager.begin_live("one", False)
+        await manager.live_reference("one", "temperature", "manual", 20, "°C", None, 1)
+        for entity, category in (("sensor.one", "temperature"), ("sensor.two", "temperature"),
+                                 ("sensor.humidity", "humidity")):
+            await manager.live_confirm("one", entity, category, True)
+
+        await manager.live_reference("one", "temperature", "manual", 20, "°C", None, 0.1)
+        confirmations = manager.view("one")["session"]["confirmations"]
+        self.assertFalse(confirmations["temperature:sensor.one"])
+        self.assertTrue(confirmations["temperature:sensor.two"])
+        self.assertTrue(confirmations["humidity:sensor.humidity"])
+        restarted = self.integration.CalibrationManager(self.hass, manager.get_model)
+        await restarted.load()
+        self.assertFalse(restarted.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        incomplete = await restarted.finish_live("one")
+        self.assertEqual(incomplete, [{"zone_id": "z", "area_id": "one", "category": "temperature"}])
+        self.assertNotIn("last", restarted.group("one", "z", "one", "temperature"))
+
+        await manager.cancel("one")
+        await manager.begin_live("one", False)
+        await manager.live_reference("one", "temperature", "manual", 20, "°C", None, 0.1)
+        await manager.live_confirm("one", "sensor.one", "temperature", True)
+        await manager.live_reference("one", "temperature", "manual", 20, "°C", None, 0.1)
+        self.assertTrue(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        await manager.live_reference("one", "temperature", "manual", 20.5, "°C", None, 0.1)
+        self.assertTrue(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        await manager.live_reference("one", "temperature", "manual", 21, "°C", None, 0.1)
+        self.assertFalse(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        await manager.live_confirm("one", "sensor.one", "temperature", True)
+        self.assertTrue(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        states["sensor.one"].state = "unavailable"
+        await manager.live_reference("one", "temperature", "manual", 22, "°C", None, 0.1)
+        states["sensor.one"].state = "68.9"
+        await manager.refresh_live("one")
+        self.assertFalse(manager.view("one")["session"]["confirmations"]["temperature:sensor.one"])
+        await manager.live_confirm("one", "sensor.one", "temperature", True)
+        before = deepcopy(manager.data)
+        with patch.object(manager.store, "async_save", AsyncMock(side_effect=OSError("disk full"))):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                await manager.live_reference("one", "temperature", "manual", 23, "°C", None, 0.1)
+        self.assertEqual(manager.data, before)
+
     async def test_live_telemetry_does_not_persist_every_update(self):
         from datetime import datetime, timedelta, timezone
         from copy import deepcopy
